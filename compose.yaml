@@ -1,0 +1,57 @@
+name: mindmap-agent
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.13-slim}
+        DEBIAN_MIRROR: ${DEBIAN_MIRROR:-}
+    environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      MINDMAP_BUDGET_YUAN: ${MINDMAP_BUDGET_YUAN:-10}
+      ONLYOFFICE_JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-}
+      ONLYOFFICE_PUBLIC_URL: ${ONLYOFFICE_PUBLIC_URL:-http://127.0.0.1:8081}
+    volumes:
+      - mindmap-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:24-alpine}
+        NGINX_IMAGE: ${NGINX_IMAGE:-nginx:stable-alpine}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:80"
+  onlyoffice:
+    profiles: [onlyoffice]
+    image: ${ONLYOFFICE_IMAGE:-onlyoffice/documentserver:10.0.0}
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-}
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+      IP_FILTER_RULES: "allow web;deny *"
+      WELCOME_PAGE_ENABLED: "false"
+      EXAMPLE_ENABLED: "false"
+    ports:
+      - "127.0.0.1:8081:80"
+    volumes:
+      - ./onlyoffice-player:/var/www/onlyoffice/documentserver/sdkjs-plugins/{877D99E1-F3A8-4D14-9941-E595C480D086}:ro
+      - ./data/onlyoffice-fonts:/usr/share/fonts/truetype/mindmap:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost/healthcheck | grep -qx true"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+      start_period: 90s
+volumes:
+  mindmap-data:
+

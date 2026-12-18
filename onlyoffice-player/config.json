@@ -1,0 +1,19 @@
+{
+  "name": "MindMap Agent 放映定位",
+  "guid": "asc.{877D99E1-F3A8-4D14-9941-E595C480D086}",
+  "version": "1.0.0",
+  "variations": [
+    {
+      "description": "打开导图引用的幻灯片",
+      "url": "index.html",
+      "EditorsSupport": ["slide"],
+      "isViewer": true,
+      "isVisual": false,
+      "isSystem": true,
+      "type": "background",
+      "initDataType": "none",
+      "initData": "",
+      "buttons": []
+    }
+  ]
+}

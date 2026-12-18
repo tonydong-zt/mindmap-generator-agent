@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+*apikey*.txt
+*api-key*.txt
+*secret*.txt
+.venv/
+__pycache__/
+.pytest_cache/
+data/
+node_modules/
+dist/
+test-results/
+playwright-report/
+

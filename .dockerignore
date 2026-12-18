@@ -1,0 +1,13 @@
+.git
+.env*
+*apikey*.txt
+*api-key*.txt
+*secret*.txt
+.venv
+**/__pycache__
+**/node_modules
+**/dist
+data
+frontend/test-results
+frontend/playwright-report
+

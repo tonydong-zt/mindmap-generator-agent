@@ -1,0 +1,60 @@
+from functools import lru_cache
+from os import replace
+from pathlib import Path
+from re import fullmatch
+from tempfile import NamedTemporaryFile
+
+from dotenv import dotenv_values
+from pydantic import AnyHttpUrl, Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def custom_key(directory: Path) -> str:
+    path = directory / ".env"
+    if not path.exists():
+        return ""
+    return dotenv_values(path, interpolate=False).get("DEEPSEEK_API_KEY") or ""
+
+
+def save_custom_key(directory: Path, value: str) -> None:
+    if not fullmatch(r"[A-Za-z0-9_-]{12,256}", value):
+        raise ValueError("请输入有效格式的 DeepSeek API Key")
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, prefix=".env.", delete=False) as temp:
+        temporary = Path(temp.name)
+        try:
+            temp.write(f"DEEPSEEK_API_KEY={value}\n")
+            temp.close()
+            replace(temporary, directory / ".env")
+        finally:
+            temp.close()
+            temporary.unlink(missing_ok=True)
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=ROOT / ".env", extra="ignore")
+
+    deepseek_api_key: SecretStr = SecretStr("")
+    mindmap_data_dir: Path = ROOT / "data"
+    mindmap_budget_yuan: float = Field(10, gt=0, le=10)
+    tesseract_cmd: str = "tesseract"
+    tesseract_lang: str = "chi_sim+eng"
+    tessdata_dir: Path | None = None
+    libreoffice_cmd: str = "soffice"
+    onlyoffice_jwt_secret: SecretStr = SecretStr("")
+    onlyoffice_public_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8081")
+    onlyoffice_storage_url: AnyHttpUrl = AnyHttpUrl("http://web")
+
+    max_files: int = 10
+    max_file_bytes: int = 25 * 1024 * 1024
+    max_batch_bytes: int = 80 * 1024 * 1024
+    max_document_units: int = 2000
+    max_pages: int = 200
+    max_document_chars: int = 240_000
+
+
+@lru_cache
+def settings() -> Settings:
+    return Settings()
+
