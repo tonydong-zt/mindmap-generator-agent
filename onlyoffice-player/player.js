@@ -34,8 +34,10 @@
       if (event.source !== window.top || event.origin === 'null' || command?.channel !== channel || command.type !== 'goto' ||
           !Number.isInteger(command.page) || command.page < 1) return
       const origin = new URL(event.origin)
+      const trustedHost = origin.origin === window.location.origin ||
+        ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname)
       if (!['http:', 'https:'].includes(origin.protocol) ||
-          !['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname) ||
+          !trustedHost ||
           (hostOrigin && hostOrigin !== event.origin)) return
       hostOrigin = event.origin
       targetPage = command.page

@@ -14,6 +14,7 @@ async function upload(page: Page, path: string) {
   await page.getByRole('button', { name: '导入 1 份课件' }).click()
   const [deck] = await (await uploaded).json() as { id: string; name: string }[]
   await page.getByLabel('搜索范围').selectOption(deck.id)
+  return deck.id
 }
 
 test('importing a PPTX searches by page and opens a live slide preview', async ({ page }, info) => {
@@ -89,11 +90,23 @@ test('PPT sends the cited page to the attached player and follows its current pa
   await expect(dialog).toHaveCount(0)
 })
 
-test('ONLYOFFICE starts from the matched slide and plays a PowerPoint click animation', async ({ page }) => {
+test('ONLYOFFICE starts from the matched slide and plays a PowerPoint click animation', async ({ page, browser }) => {
   test.skip(!animationFixture, 'Set MINDMAP_E2E_NATIVE_PPTX to the local three-slide click-animation fixture')
   test.setTimeout(75_000)
-  await upload(page, animationFixture!)
+  const session = await page.request.get('/api/auth/session')
+  const accounts = session.ok() && (await session.json()).enabled
+  const origin = new URL(session.url()).origin
+  if (accounts) {
+    const username = `ppt_${process.pid}_${Date.now().toString(36)}`
+    const response = await page.request.post('/api/auth/register', {
+      headers: { Origin: origin },
+      data: { username, password: 'Disposable playback test password' },
+    })
+    expect(response.ok()).toBeTruthy()
+  }
+  const deckId = await upload(page, animationFixture!)
   await page.getByRole('searchbox', { name: '搜索课件内容' }).fill('MindMap Playback Test 2')
+  const player = page.waitForResponse(response => response.url().endsWith(`/api/presentations/${deckId}/player`))
   await page.getByRole('button', { name: /第 2 页.*MindMap Playback Test 2/ }).click()
   const dialog = page.getByRole('dialog', { name: '幻灯片预览' })
   const stage = dialog.locator('.office-stage')
@@ -129,6 +142,19 @@ test('ONLYOFFICE starts from the matched slide and plays a PowerPoint click anim
   await expect(stage).toHaveAttribute('data-office-page', '3')
   await dialog.getByRole('button', { name: '关闭幻灯片预览' }).click()
   await expect(dialog).toHaveCount(0)
+  if (accounts) {
+    const { script_url } = await (await player).json()
+    const visitor = await browser.newContext({ baseURL: origin })
+    try {
+      const registered = await visitor.request.post('/api/auth/register', {
+        headers: { Origin: origin },
+        data: { username: `viewer_${process.pid}_${Date.now().toString(36)}`, password: 'Other disposable user password' },
+      })
+      expect(registered.ok()).toBeTruthy()
+      expect((await visitor.request.get(`/api/presentations/${deckId}/player`)).status()).toBe(404)
+      expect((await visitor.request.get(script_url)).status()).toBe(403)
+    } finally { await visitor.close() }
+  }
 })
 
 test('PDF search opens the original page and can turn to a scanned page', async ({ page }) => {

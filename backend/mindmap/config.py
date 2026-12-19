@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     tessdata_dir: Path | None = None
     libreoffice_cmd: str = "soffice"
     onlyoffice_jwt_secret: SecretStr = SecretStr("")
+    onlyoffice_account_playback: bool = False
     onlyoffice_public_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8081")
     onlyoffice_storage_url: AnyHttpUrl = AnyHttpUrl("http://web")
 

@@ -15,6 +15,8 @@ Compose 已包含 Tesseract 中英语言包。Nginx 提供静态页面并将 `/a
 
 ## 启用 PPT 放映
 
+服务器账号版请按 [PPT 动画放映部署步骤](SERVER.md#启用-ppt-动画放映) 启用。以下步骤适用于本机版。
+
 1. 在项目根目录的 `.env` 为 `ONLYOFFICE_JWT_SECRET` 设置一个独立的随机密钥。FastAPI 和本机 ONLYOFFICE 容器共享这项配置。
 2. 如课件使用特殊字体，将本机有权使用的字体文件放入 `data/onlyoffice-fonts/`。目录会以只读方式挂载到放映容器。添加字体后重启 ONLYOFFICE 以重新建立字体索引。
 3. 运行 `docker compose --profile onlyoffice up -d --build --wait`。放映服务使用 `127.0.0.1:8081`，工作台仍使用 `127.0.0.1:8080`。首次启动需要下载社区版镜像并建立字体索引。

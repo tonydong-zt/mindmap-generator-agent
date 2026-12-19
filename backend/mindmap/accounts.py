@@ -1,4 +1,5 @@
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
@@ -13,6 +14,15 @@ from pydantic import BaseModel, Field, SecretStr
 
 SESSION_COOKIE = "mindmap_session"
 SESSION_AGE = 7 * 24 * 60 * 60
+PLAYBACK_AGE = 2 * 60 * 60
+
+
+@dataclass(frozen=True)
+class Playback:
+    account_id: str
+    deck_id: str
+    session_hash: str
+    created_at: int
 
 
 class Credentials(BaseModel):
@@ -44,6 +54,13 @@ class Accounts:
                     expires_at INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS session_expiry ON sessions(expires_at);
+                CREATE TABLE IF NOT EXISTS ppt_playbacks (
+                    ticket TEXT PRIMARY KEY,
+                    session_hash TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+                    deck_id TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS ppt_playback_created ON ppt_playbacks(created_at);
             """)
 
     @contextmanager
@@ -107,3 +124,26 @@ class Accounts:
     def logout(self, token: str) -> None:
         with self.connection() as db:
             db.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash(token),))
+
+    def start_playback(self, session: str, deck_id: str) -> str | None:
+        ticket = token_urlsafe(24)
+        issued = int(time())
+        with self.connection() as db:
+            db.execute("DELETE FROM ppt_playbacks WHERE created_at <= ?", (issued - PLAYBACK_AGE,))
+            result = db.execute("""
+                INSERT INTO ppt_playbacks (ticket, session_hash, deck_id, created_at)
+                SELECT ?, token_hash, ?, ? FROM sessions WHERE token_hash = ? AND expires_at > ?
+            """, (ticket, deck_id, issued, token_hash(session), issued))
+            return ticket if result.rowcount else None
+
+    def playback(self, ticket: str) -> Playback | None:
+        if len(ticket) != 32:
+            return None
+        now = int(time())
+        with self.connection() as db:
+            row = db.execute("""
+                SELECT sessions.account_id, ppt_playbacks.deck_id, sessions.token_hash, ppt_playbacks.created_at
+                FROM ppt_playbacks JOIN sessions ON ppt_playbacks.session_hash = sessions.token_hash
+                WHERE ticket = ? AND created_at > ? AND sessions.expires_at > ?
+            """, (ticket, now - PLAYBACK_AGE, now)).fetchone()
+            return Playback(*row) if row else None

@@ -2,27 +2,30 @@ import asyncio
 import json
 import logging
 import shutil
+from hmac import compare_digest
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from itertools import islice
 from pathlib import Path
+from re import fullmatch
+from time import time
 from typing import Annotated
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.sqlite import insert
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import prompts
-from .accounts import SESSION_AGE, SESSION_COOKIE, Accounts, Credentials
+from .accounts import SESSION_AGE, SESSION_COOKIE, Accounts, Credentials, token_hash
 from .agent import Agent
 from .config import Settings, custom_key, save_custom_key, settings
 from .deepseek import DeepSeek, ModelError
 from .documents import FORMATS, DocumentError, clean
-from .office import player_configuration
+from .office import download_authorized, playback_source_url, player_configuration
 from .presentations import word_bookmark
 from .schema import (AiEdit, ChatAnswer, ChatRequest, Detail, Language, Mode, Node,
                      Preferences, RestoreMap, SaveMap, validate_tree, walk)
@@ -72,6 +75,7 @@ def require_record(session, model, identifier):
 def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAPI:
     config = config or settings()
     origin = config.mindmap_account_origin
+    account_playback = bool(origin and config.onlyoffice_account_playback and config.onlyoffice_jwt_secret.get_secret_value())
     if config.mindmap_accounts_required and not origin:
         raise ValueError("服务器部署须配置 MINDMAP_ACCOUNT_ORIGIN")
     secure_cookie = origin.startswith("https://")
@@ -93,7 +97,10 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
             await asyncio.to_thread(workspaces.close)
 
     app = FastAPI(title="MindMap Agent", version="1.0.0", lifespan=lifespan)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+    allowed_hosts = ["localhost", "127.0.0.1", "testserver"]
+    if account_playback:
+        allowed_hosts.append(config.onlyoffice_storage_url.host)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 
     @app.middleware("http")
     async def protect_workspace(request: Request, call_next):
@@ -384,9 +391,9 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
         return {"status": status}
 
     @app.get("/api/presentations/{deck_id}/player")
-    def presentation_player(deck_id: str):
-        if origin or not config.onlyoffice_jwt_secret.get_secret_value():
-            raise HTTPException(503, "本机 PPT 放映服务未启用")
+    def presentation_player(deck_id: str, request: Request):
+        if not config.onlyoffice_jwt_secret.get_secret_value() or (origin and not account_playback):
+            raise HTTPException(503, "PPT 放映服务未启用")
         with store().session() as session:
             deck = require_record(session, Deck, deck_id)
             if deck.kind != "pptx":
@@ -394,8 +401,60 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
             original = workspace.get().library.original(deck)
             if not original.is_file():
                 raise HTTPException(404, "原课件已不在本机")
-            data = player_configuration(deck, original.stat().st_mtime_ns, config)
+            ticket = None
+            if account_playback:
+                ticket = app.state.accounts.start_playback(request.cookies.get(SESSION_COOKIE, ""), deck.id)
+                if not ticket:
+                    raise HTTPException(401, "请先登录")
+            data = player_configuration(deck, original.stat().st_mtime_ns, config, ticket)
             return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/office-access")
+    def office_access(request: Request):
+        if not account_playback:
+            raise HTTPException(403)
+        path = request.headers.get("x-mindmap-office-path", "")
+        if any(character in path for character in "%\\?#"):
+            raise HTTPException(403)
+        parts = path.split("/")
+        if len(parts) < 4 or parts[:2] != ["", "office"]:
+            raise HTTPException(403)
+        ticket = parts[2]
+        playback = app.state.accounts.playback(ticket)
+        if not playback or not compare_digest(playback.session_hash, token_hash(request.cookies.get(SESSION_COOKIE, ""))):
+            raise HTTPException(403)
+        resource = parts[3:]
+        if fullmatch(r"\d+\.\d+\.\d+(?:[-.][A-Za-z0-9]+)*", resource[0]):
+            resource = resource[1:]
+        if resource[:1] == ["doc"]:
+            allowed = len(resource) > 1 and resource[1] == ticket
+        elif resource[:3] == ["cache", "files", "data"]:
+            allowed = len(resource) > 3 and resource[3] == ticket
+        else:
+            allowed = (resource in [["plugins.json"], ["themes.json"]]
+                       or bool(resource and resource[0] in {"web-apps", "sdkjs", "sdkjs-plugins", "fonts", "dictionaries"}))
+        if not allowed:
+            raise HTTPException(403)
+        return Response(status_code=204)
+
+    @app.get("/internal/office-source/{ticket}")
+    def office_source(ticket: str, request: Request):
+        if not account_playback or not download_authorized(
+            request.headers.get("authorization", ""), playback_source_url(config, ticket),
+            config.onlyoffice_jwt_secret.get_secret_value(),
+        ):
+            raise HTTPException(404)
+        playback = app.state.accounts.playback(ticket)
+        if not playback or time() - playback.created_at > 300:
+            raise HTTPException(404)
+        owner = app.state.workspaces.get(playback.account_id)
+        with owner.store.session() as session:
+            deck = require_record(session, Deck, playback.deck_id)
+            path = owner.library.original(deck)
+            if deck.kind != "pptx" or not path.is_file():
+                raise HTTPException(404)
+        return FileResponse(path, media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/api/presentations/{deck_id}/preview")
     def preview(deck_id: str):

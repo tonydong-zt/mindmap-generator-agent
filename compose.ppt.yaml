@@ -1,0 +1,13 @@
+services:
+  backend:
+    environment:
+      ONLYOFFICE_ACCOUNT_PLAYBACK: "true"
+      ONLYOFFICE_STORAGE_URL: http://backend:8000
+  web:
+    volumes:
+      - ./nginx.ppt.conf:/etc/nginx/mindmap/ppt.conf:ro
+  onlyoffice:
+    environment:
+      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:?Set ONLYOFFICE_JWT_SECRET to a long random value}
+      IP_FILTER_RULES: "allow backend;allow web;deny *"
+    ports: !reset []
