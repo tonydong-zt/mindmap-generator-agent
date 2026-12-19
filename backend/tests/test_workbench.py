@@ -5,10 +5,46 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from backend.mindmap.app import create_app
+from backend.mindmap import config as config_module
 from backend.mindmap.config import Settings
 from backend.mindmap.deepseek import DeepSeek, ENDPOINT
 from .fixtures import write_text_pdf
 from .test_workflow import ScriptedDeepSeek, get_job
+
+
+def test_fresh_workspace_uses_separate_data_and_opens_without_key(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    app_data = tmp_path / "app-data"
+    monkeypatch.setattr(config_module, "ROOT", checkout)
+    monkeypatch.setattr(config_module, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(app_data))
+    monkeypatch.delenv("MINDMAP_DATA_DIR", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+
+    config = Settings(_env_file=None)
+    assert config.mindmap_data_dir == app_data / "mindmap-agent"
+    fixture = tmp_path / "course.pdf"
+    write_text_pdf(fixture)
+    files = {"files": (fixture.name, fixture.read_bytes())}
+    with TestClient(create_app(config)) as client:
+        health = client.get("/api/health").json()
+        assert health["ok"] and not health["model_configured"]
+        assert client.get("/api/settings/deepseek-key").json() == {"source": "unconfigured"}
+        for endpoint in ("/api/maps", "/api/jobs", "/api/presentations"):
+            assert client.get(endpoint).json() == []
+        assert client.post("/api/chat", json={"question": "测试"}).status_code == 422
+        assert client.post("/api/jobs", files=files).status_code == 422
+        assert client.get("/api/jobs").json() == []
+        assert not list((config.mindmap_data_dir / "uploads").iterdir())
+        assert client.post("/api/presentations", files=files).status_code == 202
+
+    assert (config.mindmap_data_dir / "mindmap.db").is_file()
+    assert not (checkout / "data").exists()
+    legacy = checkout / "data"
+    legacy.mkdir(parents=True)
+    (legacy / "mindmap.db").touch()
+    assert Settings(_env_file=None).mindmap_data_dir == legacy
+    assert Settings(_env_file=None, mindmap_data_dir=app_data).mindmap_data_dir == app_data
 
 
 def test_managed_key_is_write_only_persistent_and_used_for_chat(tmp_path):

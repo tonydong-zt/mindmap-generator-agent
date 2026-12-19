@@ -35,6 +35,13 @@ test('a local key can be saved, reloaded and removed without being shown', async
   const endpoint = '/api/settings/deepseek-key'
   expect(await (await request.get(endpoint)).json()).toEqual({ source: 'unconfigured' })
   await page.goto('/generate')
+  await expect(page.getByText('可直接查看示例导图和课件资料库，使用 AI 功能时再配置 DeepSeek API Key。')).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'API 设置' })).toHaveCount(0)
+  await page.getByRole('button', { name: '导图库', exact: true }).click()
+  await expect(page.getByText('上传课件并生成导图后，可以在这里打开和编辑。')).toBeVisible()
+  await page.getByRole('button', { name: '编辑画布' }).click()
+  await expect(page.getByRole('heading', { name: '学习科学' })).toBeVisible()
+  await page.getByRole('button', { name: '新建导图' }).click()
   await page.getByRole('textbox', { name: '提问' }).fill('测试是否需要先配置 Key')
   await page.getByRole('button', { name: '发送问题' }).click()
   const dialog = page.getByRole('dialog', { name: 'API 设置' })

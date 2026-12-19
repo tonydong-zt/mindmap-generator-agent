@@ -1,7 +1,8 @@
 from functools import lru_cache
-from os import replace
+from os import getenv, replace
 from pathlib import Path
 from re import fullmatch
+from sys import platform
 from tempfile import NamedTemporaryFile
 
 from dotenv import dotenv_values
@@ -9,6 +10,19 @@ from pydantic import AnyHttpUrl, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def default_data_dir() -> Path:
+    legacy = ROOT / "data"
+    if (legacy / "mindmap.db").is_file():
+        return legacy
+    if platform == "win32":
+        base = Path(getenv("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    elif platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(getenv("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return base / "mindmap-agent"
 
 
 def custom_key(directory: Path) -> str:
@@ -36,7 +50,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=ROOT / ".env", extra="ignore")
 
     deepseek_api_key: SecretStr = SecretStr("")
-    mindmap_data_dir: Path = ROOT / "data"
+    mindmap_data_dir: Path = Field(default_factory=default_data_dir)
     mindmap_budget_yuan: float = Field(10, gt=0, le=10)
     tesseract_cmd: str = "tesseract"
     tesseract_lang: str = "chi_sim+eng"

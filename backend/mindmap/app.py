@@ -113,6 +113,10 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
     def store() -> Store:
         return app.state.store
 
+    def require_model() -> None:
+        if not app.state.model.configured:
+            raise HTTPException(422, "请先在 API 设置中添加 DeepSeek API Key")
+
     def job_snapshot(job_id: str) -> dict:
         with store().session() as session:
             return snapshot(require_record(session, Job, job_id))
@@ -153,8 +157,7 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
         question = payload.question.strip()
         if not question:
             raise HTTPException(422, "请输入想问的问题")
-        if not app.state.model.configured:
-            raise HTTPException(422, "请先在 API 设置中添加 DeepSeek API Key")
+        require_model()
         data = {"question": question, "history": [message.model_dump() for message in payload.history]}
         with store().session.begin() as session:
             usage_job = CHAT_JOB
@@ -239,6 +242,7 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
         detail: Annotated[Detail, Form()] = "standard",
         focus: Annotated[str, Form(max_length=800)] = "",
     ):
+        require_model()
         options = Preferences(mode=mode, language=language, detail=detail)
         job_id = uid()
         with_date = now()
@@ -441,6 +445,7 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
         node = next((item for item, _ in walk(root) if item.id == payload.node_id), None)
         if node is None:
             raise HTTPException(404, "未找到要修改的分支")
+        require_model()
         try:
             proposed = app.state.agent.edit(record, node, payload.instruction, root)
         except (ModelError, ValueError) as error:

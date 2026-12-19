@@ -1,13 +1,21 @@
 .git
-.env*
-*apikey*.txt
-*api-key*.txt
-*secret*.txt
+**/.env*
+**/*apikey*.txt
+**/*api-key*.txt
+**/*secret*.txt
 .venv
 **/__pycache__
 **/node_modules
 **/dist
-data
+**/data
+**/uploads
+**/exports
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite-*
+**/*.sqlite3
+**/*.sqlite3-*
 frontend/test-results
 frontend/playwright-report
 

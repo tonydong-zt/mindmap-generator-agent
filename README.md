@@ -5,9 +5,9 @@
 ## Docker Compose 启动
 
 1. 启动 Docker Desktop 或 Docker Engine。
-2. 可选在项目根目录复制 `.env.example` 为 `.env`，填入默认 `DEEPSEEK_API_KEY`。
-3. 执行 `docker compose up -d --build --wait`，打开 [本机工作台](http://127.0.0.1:8080)。也可在页面左下角的「API 设置」保存自己的 DeepSeek Key，保存后即可使用。
-4. 执行 `docker compose logs -f backend web` 查看日志。停止服务使用 `docker compose stop`。
+2. 执行 `docker compose up -d --build --wait`，打开 [本机工作台](http://127.0.0.1:8080)。首次启动时 DeepSeek API Key 默认为空，可以直接查看示例导图、编辑本机已有导图和使用课件资料库。
+3. 需要生成导图、提问或 AI 修改时，在页面左下角的「API 设置」填写自己的 Key。也可以在项目根目录复制 `.env.example` 为 `.env`，在后端设置默认 `DEEPSEEK_API_KEY`。
+4. 可执行 `docker compose logs -f backend web` 查看日志，使用 `docker compose stop` 停止服务。
 
 Compose 已包含 Tesseract 中英语言包。Nginx 提供静态页面并将 `/api/` 同源转发给 FastAPI，关闭 SSE 的代理缓冲。宿主机只绑定 `127.0.0.1:8080`。应用为个人本机使用，无登录界面。
 
@@ -64,9 +64,12 @@ npm.cmd run dev
 
 生成流程会将结构化输出校验反馈送回失败的分块或阶段，每次纠错只重试一次，每张图最多追加三次纠错请求。遇到输出截断时，纠错请求的输出额度为原额度的 1.5 倍，依然先检查预算。知识内容的检查与修正保持最多两轮。部分分块、检查或修正仍失败时，若已有通过来源与结构校验的图，会保存为待核对草稿，并在节点面板的生成提示中列出未覆盖的分块或未完成的步骤。
 
-## 数据备份
+## 本机数据与备份
 
-本地开发的数据目录为 `data/`。Compose 数据在名为 `mindmap-agent_mindmap-data` 的卷中，包含 SQLite 文件和原课件。停止写入后备份数据库和 `uploads/`。停止或重建容器会保留命名卷。数据目录的 `.env` 是页面配置的自定义 Key，项目根目录的 `.env` 可包含默认 Key，两者都按凭据单独保管。
+- Compose 使用本机 Docker 卷 `mindmap-agent_mindmap-data`。停止或重建容器会保留该卷。另一台机器克隆仓库并首次运行时会创建自己的空卷。
+- 直接运行 FastAPI 时，新装实例默认写到仓库外。Windows 使用 `%LOCALAPPDATA%\mindmap-agent`，macOS 使用 `~/Library/Application Support/mindmap-agent`，Linux 使用 `$XDG_DATA_HOME/mindmap-agent` 或 `~/.local/share/mindmap-agent`。已有 `data/mindmap.db` 的工作区会继续读取原目录。需要另存时，在本机 `.env` 中设置 `MINDMAP_DATA_DIR`。
+- 导图、版本、索引和课件保存在本机数据目录。Git 和 Docker 构建上下文均排除运行目录、`.env`、SQLite 文件及 `uploads/`、`exports/` 目录。若要把手动导出的文件暂存到仓库目录，可放入 `exports/`。
+- 停止写入后备份数据库和 `uploads/`。数据目录的 `.env` 保存页面设置的自定义 Key，项目根目录的 `.env` 可包含默认 Key。两份文件均按凭据单独保管。
 
 ## 测试与排查
 
@@ -80,6 +83,8 @@ npm.cmd test
 ```
 
 浏览器测试默认使用本机 Microsoft Edge 和 `http://127.0.0.1:8080`。可用 `MINDMAP_E2E_URL` 指定页面地址。设置 `MINDMAP_E2E_MAP` 为专用于验收的导图 ID 后，浏览器会编辑、导出并恢复该图。
+
+从仓库根目录执行 `.\.venv\Scripts\python.exe -m pytest backend/tests/test_workbench.py -q -k fresh_workspace` 可复验空目录、空 Key 启动与旧目录兼容。在空数据实例运行浏览器测试时，可将 `MINDMAP_E2E_KEY_SETTINGS` 设为 `1`，一并检查无 Key 导航和测试 Key 的保存、移除。本轮通过 19 项后端测试和 5 项 Edge 测试，隔离实例的导图、课件和任务列表初始为空，未调用 DeepSeek。本机 8080 更新后仍有 21 张原有导图及原版本。
 
 配色验收可在仓库根目录执行 `docker compose up -d --no-deps --build --wait web`，再进入 `frontend` 执行 `npm.cmd test`。本机 8080 已验证中性色侧栏、原版图标和导图节点配色、画布与 SVG 的纯白底色，以及 PNG 下载。4 项默认 Edge 用例通过，8 项需额外设置的用例跳过。
 
@@ -98,7 +103,7 @@ npm.cmd test
 
 | 现象 | 检查 |
 | --- | --- |
-| 生成失败并报告密钥问题 | 确认后端加载了项目根目录的 `.env`，修改后重启。 |
+| 生成、问答或 AI 修改提示缺少 Key | 在「API 设置」添加 DeepSeek API Key。页面保存后立即生效。 |
 | 扫描件无文字或 PPTX 图片未识别 | 检查 OCR 语言列表、图片分辨率和生成提示。 |
 | 首次启动卡在拉取镜像或下载 Debian 软件包 | 检查 Docker Desktop 的网络和镜像源，可用 `docker compose config --quiet` 单独验证配置。若 Debian 软件包下载慢，可通过 `DEBIAN_MIRROR` 指定可达的 Debian 镜像根地址。 |
 | PPT 或 Word 预览无法生成 | Windows 本机开发请确认 LibreOffice Impress 或 Writer 可运行。若原课件已移走，需从备份恢复 `uploads/` 中的原文件。 |

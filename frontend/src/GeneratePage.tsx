@@ -87,6 +87,7 @@ export function GeneratePage({ job, prefs, submitting, openResults, preference, 
           <div className="study-mark"><Network size={34} strokeWidth={1.45} /></div>
           <h1>{context ? '沿着导图继续学' : '从课件开始'}</h1>
           <p>{context ? '围绕选中的导图内容提问。' : '添加课件生成思维导图，或直接提一个问题。'}</p>
+          {!context && configured === false && <p>可直接查看示例导图和课件资料库，使用 AI 功能时再配置 DeepSeek API Key。</p>}
           {!context && <button type="button" className="secondary study-attach" disabled={blocked}
             onClick={() => input.current?.click()}><Paperclip size={16} />添加课件</button>}
         </div>}
