@@ -159,7 +159,12 @@ svg { flex-shrink: 0; }
 
 .study-route, .study-page { height: 100%; min-height: 0; }
 .study-route[hidden] { display: none; }
-.study-page { display: flex; flex-direction: column; --study-width: min(760px, calc(100% - 44px)); }
+.study-page { position: relative; display: flex; flex-direction: column; --study-width: min(760px, calc(100% - 44px)); }
+.study-drop-overlay {
+  position: absolute; inset: 10px; z-index: 2; pointer-events: none; display: grid; place-items: center;
+  border: 2px dashed var(--focus); border-radius: 16px; background: rgb(240 247 243 / 86%); color: var(--ink);
+}
+.study-drop-overlay span { display: flex; align-items: center; gap: 8px; font-weight: 650; }
 .study-scroll { flex: 1; min-height: 0; overflow: auto; }
 .study-thread { width: var(--study-width); min-height: 100%; margin-inline: auto; padding: 32px 0 22px; }
 .study-start { display: flex; flex-direction: column; justify-content: center; }
@@ -179,7 +184,7 @@ svg { flex-shrink: 0; }
 .study-thinking { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .study-composer { flex-shrink: 0; width: var(--study-width); margin: 4px auto clamp(12px, 2.4vh, 26px); padding: 11px;
   border: 1px solid var(--line-strong); border-radius: 19px; background: var(--paper); box-shadow: 0 9px 30px #0000000e; }
-.study-composer:focus-within, .study-composer.drop-active { border-color: var(--focus); }
+.study-composer:focus-within { border-color: var(--focus); }
 .study-input { width: 100%; min-height: 48px; max-height: 148px; resize: vertical; border: 0;
   padding: 7px 8px 3px; background: transparent; color: var(--ink); }
 .study-input:focus-visible { outline: none; }

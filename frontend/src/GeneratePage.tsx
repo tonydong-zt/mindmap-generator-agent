@@ -80,13 +80,31 @@ export function GeneratePage({ job, prefs, submitting, openResults, preference, 
   }
 
   const progress = job ? ((job.completed + Math.max(0, stageOrder.indexOf(job.stage.replace(/^retry_/, ''))) / 9) / job.total) : 0
-  return <section className="study-page" aria-label="学习工作台">
+  return <section className="study-page" aria-label="学习工作台"
+    onDragOver={event => {
+      if (!event.dataTransfer.types.includes('Files')) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = !context && !blocked ? 'copy' : 'none'
+      setDragging(!context && !blocked)
+    }}
+    onDragLeave={event => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false)
+    }}
+    onDrop={event => {
+      if (!event.dataTransfer.types.includes('Files')) return
+      event.preventDefault()
+      setDragging(false)
+      if (!context && !blocked) add(Array.from(event.dataTransfer.files))
+    }}>
+    {dragging && !context && !blocked && <div className="study-drop-overlay" role="status">
+      <span><Paperclip size={20} />松开即可添加课件</span>
+    </div>}
     <div className="study-scroll">
       <div className={`study-thread${messages.length ? '' : ' study-start'}`}>
         {!messages.length && <div className="study-intro">
           <div className="study-mark"><Network size={34} strokeWidth={1.45} /></div>
           <h1>{context ? '沿着导图继续学' : '从课件开始'}</h1>
-          <p>{context ? '围绕选中的导图内容提问。' : '添加课件生成思维导图，或直接提一个问题。'}</p>
+          <p>{context ? '围绕选中的导图内容提问。' : '拖入或选择课件生成思维导图，也可以直接提问。'}</p>
           {!context && configured === false && <p>可直接查看示例导图和课件资料库，使用 AI 功能时再配置 DeepSeek API Key。</p>}
           {!context && <button type="button" className="secondary study-attach" disabled={blocked}
             onClick={() => input.current?.click()}><Paperclip size={16} />添加课件</button>}
@@ -112,15 +130,7 @@ export function GeneratePage({ job, prefs, submitting, openResults, preference, 
         <div ref={end} />
       </div>
     </div>
-    <form onSubmit={event => void send(event)} className={`study-composer${dragging ? ' drop-active' : ''}`}
-      onDragOver={event => {
-        if (!context && !blocked && event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragging(true) }
-      }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false) }}
-      onDrop={event => {
-        if (!context && !blocked && event.dataTransfer.files.length) {
-          event.preventDefault(); setDragging(false); add(Array.from(event.dataTransfer.files))
-        }
-      }}>
+    <form onSubmit={event => void send(event)} className="study-composer">
       {!context && <input ref={input} type="file" accept=".pdf,.pptx,.docx" multiple hidden aria-label="上传课件"
         onChange={event => { add(Array.from(event.target.files ?? [])); event.target.value = '' }} />}
       {context && <span className="context-tag"><Network size={15} />{context.title}</span>}

@@ -1,5 +1,22 @@
 import { expect, test } from '@playwright/test'
 
+test('dropping a file in the workbench attaches it to the composer', async ({ page }) => {
+  await page.route('**/api/auth/session', route => route.fulfill({ json: { enabled: true, username: 'test' } }))
+  await page.goto('/generate')
+  const intro = page.getByRole('heading', { name: '从课件开始' })
+  const dataTransfer = await page.evaluateHandle(() => {
+    const drag = new DataTransfer()
+    drag.items.add(new File(['fixture'], '课堂示例.pdf', { type: 'application/pdf' }))
+    return drag
+  })
+  await intro.dispatchEvent('dragover', { dataTransfer })
+  await expect(page.getByText('松开即可添加课件')).toBeVisible()
+  await intro.dispatchEvent('drop', { dataTransfer })
+  await expect(page.getByText('松开即可添加课件')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '移除 课堂示例.pdf' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '生成思维导图' })).toBeEnabled()
+})
+
 test('study workbench keeps composer at the bottom with a collapsed rail', async ({ page }, info) => {
   const conversation: unknown[] = []
   await page.route('**/api/settings/deepseek-key', route => route.fulfill({ json: { source: 'environment' } }))
