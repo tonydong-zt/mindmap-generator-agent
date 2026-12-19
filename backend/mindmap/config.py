@@ -4,9 +4,10 @@ from pathlib import Path
 from re import fullmatch
 from sys import platform
 from tempfile import NamedTemporaryFile
+from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
-from pydantic import AnyHttpUrl, Field, SecretStr
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,6 +52,8 @@ class Settings(BaseSettings):
 
     deepseek_api_key: SecretStr = SecretStr("")
     mindmap_data_dir: Path = Field(default_factory=default_data_dir)
+    mindmap_account_origin: str = ""
+    mindmap_accounts_required: bool = False
     mindmap_budget_yuan: float = Field(10, gt=0, le=10)
     tesseract_cmd: str = "tesseract"
     tesseract_lang: str = "chi_sim+eng"
@@ -66,6 +69,19 @@ class Settings(BaseSettings):
     max_document_units: int = 2000
     max_pages: int = 200
     max_document_chars: int = 240_000
+
+    @field_validator("mindmap_account_origin")
+    @classmethod
+    def validate_account_origin(cls, value: str) -> str:
+        origin = value.strip().rstrip("/")
+        if not origin:
+            return ""
+        url = urlsplit(origin)
+        loopback = url.hostname in {"localhost", "127.0.0.1", "::1"}
+        if (not url.hostname or url.username is not None or url.path or url.query or url.fragment
+                or not (url.scheme == "https" or (url.scheme == "http" and loopback))):
+            raise ValueError("请设置完整的 HTTPS 站点来源，例如 https://mindmap.example.com")
+        return origin
 
 
 @lru_cache

@@ -2,8 +2,8 @@ import asyncio
 import json
 import logging
 import shutil
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from itertools import islice
 from pathlib import Path
 from typing import Annotated
@@ -11,20 +11,23 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from pydantic import SecretStr, ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.sqlite import insert
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import prompts
+from .accounts import SESSION_AGE, SESSION_COOKIE, Accounts, Credentials
 from .agent import Agent
 from .config import Settings, custom_key, save_custom_key, settings
 from .deepseek import DeepSeek, ModelError
 from .documents import FORMATS, DocumentError, clean
 from .office import player_configuration
-from .presentations import PresentationLibrary, word_bookmark
+from .presentations import word_bookmark
 from .schema import (AiEdit, ChatAnswer, ChatRequest, Detail, Language, Mode, Node,
                      Preferences, RestoreMap, SaveMap, validate_tree, walk)
 from .store import Deck, Document, Job, MindMap, Preference, Revision, Slide, Source, Store, Usage, now, snapshot, uid
+from .workspaces import Workspace, Workspaces
 
 TERMINAL = {"completed", "partial", "failed", "interrupted"}
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1", "testserver"}
@@ -68,62 +71,116 @@ def require_record(session, model, identifier):
 
 def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAPI:
     config = config or settings()
+    origin = config.mindmap_account_origin
+    if config.mindmap_accounts_required and not origin:
+        raise ValueError("服务器部署须配置 MINDMAP_ACCOUNT_ORIGIN")
+    secure_cookie = origin.startswith("https://")
+    if origin:
+        config = config.model_copy(update={"deepseek_api_key": SecretStr("")})
+    workspace = ContextVar[Workspace]("workspace")
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
-        store = Store(config.mindmap_data_dir)
-        model = model_factory(store, config)
-        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mindmap")
-        library = PresentationLibrary(store, config)
-        with store.session.begin() as session:
-            pending = session.scalars(select(Job).where(Job.status.in_(["queued", "running"])))
-            for job in pending:
-                saved = session.scalars(select(MindMap.id).where(MindMap.job_id == job.id).order_by(MindMap.created_at))
-                job.map_ids = list(saved)
-                job.status = job.stage = "interrupted"
-                job.errors = [*job.errors, {"file": job.current, "message": "服务重启导致任务中断，可重新上传"}]
-            session.execute(update(Usage).where(Usage.status == "reserved").values(status="unknown"))
-        application.state.store = store
-        application.state.model = model
-        application.state.agent = Agent(store, config, model)
-        application.state.pool = pool
-        application.state.library = library
-        library.backfill()
+        workspaces = Workspaces(config, model_factory)
+        application.state.workspaces = workspaces
         try:
+            if origin:
+                application.state.accounts = Accounts(config.mindmap_data_dir)
+            else:
+                await asyncio.to_thread(workspaces.get)
             yield
         finally:
-            await asyncio.to_thread(pool.shutdown, wait=True, cancel_futures=True)
-            await asyncio.to_thread(library.close)
-            model.client.close()
-            store.engine.dispose()
+            await asyncio.to_thread(workspaces.close)
 
     app = FastAPI(title="MindMap Agent", version="1.0.0", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
 
     @app.middleware("http")
-    async def protect_local_workspace(request: Request, call_next):
-        origin = request.headers.get("origin")
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            if request.headers.get("sec-fetch-site") == "cross-site" or (
-                origin and urlparse(origin).hostname not in LOCAL_HOSTS
-            ):
-                return JSONResponse({"detail": "请从本机工作台执行此操作"}, status_code=403)
-        return await call_next(request)
+    async def protect_workspace(request: Request, call_next):
+        request_origin = request.headers.get("origin")
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            same_site = request_origin == origin if origin else (
+                not request_origin or urlparse(request_origin).hostname in LOCAL_HOSTS
+            )
+            if not same_site or request.headers.get("sec-fetch-site") == "cross-site":
+                return JSONResponse({"detail": "请从当前工作台执行此操作"}, status_code=403)
+
+        path = request.url.path
+        if not path.startswith("/api/") or path in {"/api/health", "/api/auth/session", "/api/auth/login",
+                                                    "/api/auth/register", "/api/auth/logout"}:
+            return await call_next(request)
+
+        account_id = ""
+        if origin:
+            account = await asyncio.to_thread(app.state.accounts.current, request.cookies.get(SESSION_COOKIE, ""))
+            if not account:
+                return JSONResponse({"detail": "请先登录"}, status_code=401, headers={"Cache-Control": "no-store"})
+            account_id = account[0]
+        scope = workspace.set(await asyncio.to_thread(app.state.workspaces.get, account_id))
+        try:
+            response = await call_next(request)
+            if origin:
+                response.headers["Cache-Control"] = "no-store"
+            return response
+        finally:
+            workspace.reset(scope)
+
+    @app.get("/api/auth/session")
+    def auth_session(request: Request):
+        account = app.state.accounts.current(request.cookies.get(SESSION_COOKIE, "")) if origin else None
+        return JSONResponse({"enabled": bool(origin), "username": account[1] if account else None},
+                            headers={"Cache-Control": "no-store"})
+
+    async def authenticate(request: Request, *, register: bool):
+        if not origin:
+            raise HTTPException(404, "当前工作台未启用账号")
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 4096:
+                raise HTTPException(413, "账号请求过大")
+            body.extend(chunk)
+        try:
+            credentials = Credentials.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(422, "账号名须为 3–32 位字母、数字或下划线，密码须为 12–128 字符") from None
+        username, token = await asyncio.to_thread(app.state.accounts.authenticate, credentials, register=register,
+                                                  previous=request.cookies.get(SESSION_COOKIE, ""))
+        response = JSONResponse({"enabled": True, "username": username}, headers={"Cache-Control": "no-store"})
+        response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_AGE, secure=secure_cookie,
+                            httponly=True, samesite="strict")
+        return response
+
+    @app.post("/api/auth/register")
+    async def register(request: Request):
+        return await authenticate(request, register=True)
+
+    @app.post("/api/auth/login")
+    async def login(request: Request):
+        return await authenticate(request, register=False)
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request):
+        if not origin:
+            raise HTTPException(404, "当前工作台未启用账号")
+        app.state.accounts.logout(request.cookies.get(SESSION_COOKIE, ""))
+        response = JSONResponse({"enabled": True, "username": None}, headers={"Cache-Control": "no-store"})
+        response.delete_cookie(SESSION_COOKIE, secure=secure_cookie, httponly=True, samesite="strict")
+        return response
 
     def store() -> Store:
-        return app.state.store
+        return workspace.get().store
 
     def require_model() -> None:
-        if not app.state.model.configured:
+        if not workspace.get().model.configured:
             raise HTTPException(422, "请先在 API 设置中添加 DeepSeek API Key")
 
-    def job_snapshot(job_id: str) -> dict:
-        with store().session() as session:
+    def job_snapshot(job_id: str, owner_store: Store) -> dict:
+        with owner_store.session() as session:
             return snapshot(require_record(session, Job, job_id))
 
     @app.get("/api/health")
     def health():
-        return {"ok": True, "model_configured": app.state.model.configured,
+        return {"ok": True, "model_configured": not origin and app.state.workspaces.get().model.configured,
                 "ocr_available": shutil.which(config.tesseract_cmd) is not None}
 
     @app.get("/api/settings/deepseek-key")
@@ -183,7 +240,7 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
                 session.execute(insert(Job).values(id=CHAT_JOB, options={}, total=1, completed=1,
                                                    status="completed", stage="completed").on_conflict_do_nothing())
         try:
-            return app.state.model.request(usage_job, "chat", prompts.CHAT, data, ChatAnswer, 1800)
+            return workspace.get().model.request(usage_job, "chat", prompts.CHAT, data, ChatAnswer, 1800)
         except ModelError as error:
             raise HTTPException(422, str(error)) from error
 
@@ -255,17 +312,19 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
                 session.add_all(Document(id=doc_id, name=name, kind=kind, job_id=job_id)
                                 for doc_id, name, kind in items)
                 session.merge(Preference(id=1, value=options.model_dump()))
-                app.state.library.register(session, presentations)
+                workspace.get().library.register(session, presentations)
+
+        owner = workspace.get()
 
         def finish_job():
             try:
-                run_job(store(), app.state.agent, job_id, options, items, focus.strip())
+                run_job(owner.store, owner.agent, job_id, options, items, focus.strip())
             finally:
                 for deck in presentations:
-                    app.state.library.enqueue_index(deck["id"])
+                    owner.library.enqueue_index(deck["id"])
 
-        app.state.pool.submit(finish_job)
-        return job_snapshot(job_id)
+        app.state.workspaces.pool.submit(finish_job)
+        return job_snapshot(job_id, owner.store)
 
     @app.get("/api/presentations")
     def decks():
@@ -278,9 +337,9 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
         async with save_uploads(files, FORMATS) as items:
             rows = [{"id": doc_id, "name": name} for doc_id, name, _ in items]
             with store().session.begin() as session:
-                app.state.library.register(session, rows)
+                workspace.get().library.register(session, rows)
         for row in rows:
-            app.state.library.enqueue_index(row["id"])
+            workspace.get().library.enqueue_index(row["id"])
         return rows
 
     @app.get("/api/presentations/search")
@@ -319,20 +378,20 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
 
     @app.post("/api/presentations/{deck_id}/preview", status_code=202)
     def prepare_preview(deck_id: str):
-        status = app.state.library.request_preview(deck_id)
+        status = workspace.get().library.request_preview(deck_id)
         if status is None:
             raise HTTPException(404, "课件不在资料库中")
         return {"status": status}
 
     @app.get("/api/presentations/{deck_id}/player")
     def presentation_player(deck_id: str):
-        if not config.onlyoffice_jwt_secret.get_secret_value():
+        if origin or not config.onlyoffice_jwt_secret.get_secret_value():
             raise HTTPException(503, "本机 PPT 放映服务未启用")
         with store().session() as session:
             deck = require_record(session, Deck, deck_id)
             if deck.kind != "pptx":
                 raise HTTPException(415, "放映窗口只支持 PPTX")
-            original = app.state.library.original(deck)
+            original = workspace.get().library.original(deck)
             if not original.is_file():
                 raise HTTPException(404, "原课件已不在本机")
             data = player_configuration(deck, original.stat().st_mtime_ns, config)
@@ -342,7 +401,7 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
     def preview(deck_id: str):
         with store().session() as session:
             deck = require_record(session, Deck, deck_id)
-            path = app.state.library.pdf(deck)
+            path = workspace.get().library.pdf(deck)
             if deck.preview_status != "ready" or not path.is_file():
                 raise HTTPException(409, "课件预览尚未就绪")
         return FileResponse(path, media_type="application/pdf")
@@ -355,11 +414,13 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
 
     @app.get("/api/jobs/{job_id}")
     def job(job_id: str):
-        return job_snapshot(job_id)
+        return job_snapshot(job_id, store())
 
     @app.get("/api/jobs/{job_id}/events")
     async def events(job_id: str, request: Request):
-        first = await asyncio.to_thread(job_snapshot, job_id)
+        owner_store = store()
+        token = request.cookies.get(SESSION_COOKIE, "")
+        first = await asyncio.to_thread(job_snapshot, job_id, owner_store)
 
         async def stream():
             current = first
@@ -377,7 +438,9 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
                     idle = 0
                 idle += 1
                 await asyncio.sleep(0.4)
-                current = await asyncio.to_thread(job_snapshot, job_id)
+                if origin and not await asyncio.to_thread(app.state.accounts.current, token):
+                    return
+                current = await asyncio.to_thread(job_snapshot, job_id, owner_store)
 
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -447,7 +510,7 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
             raise HTTPException(404, "未找到要修改的分支")
         require_model()
         try:
-            proposed = app.state.agent.edit(record, node, payload.instruction, root)
+            proposed = workspace.get().agent.edit(record, node, payload.instruction, root)
         except (ModelError, ValueError) as error:
             raise HTTPException(422, str(error)) from error
         return {"revision": payload.revision, "node_id": node.id, "branch": proposed}

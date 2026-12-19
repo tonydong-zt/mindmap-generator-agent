@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+.account-entry { min-height: 100dvh; display: grid; place-items: center; padding: 20px; }
+.account-entry .account-card { display: grid; gap: 18px; width: min(100%, 420px); }
+.account-card h1 { font-size: 24px; font-weight: 650; }
+.account-card > .secondary { justify-self: start; }
+
 :root {
   font-family: "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
   font-synthesis: none;

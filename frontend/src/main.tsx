@@ -8,6 +8,7 @@ import { Inspector } from './Inspector'
 import { GeneratePage } from './GeneratePage'
 import { groupMaps, Library, Navigator, type Page } from './Library'
 import { PresentationLibrary } from './PresentationLibrary'
+import { WorkspaceAccess } from './WorkspaceAccess'
 import type { PresentationTarget } from './presentationModel'
 import { useEditor } from './editor'
 import { exportMap } from './export'
@@ -29,7 +30,7 @@ function readRoute(): Route {
   return { page: 'generate' }
 }
 
-function App() {
+function App({ username, logout }: { username?: string; logout?: () => Promise<void> }) {
   const [route, setRoute] = useState(readRoute)
   const [preview, setPreview] = useState<PresentationTarget | null>(null)
   const [maps, setMaps] = useState<MapSummary[]>([])
@@ -345,6 +346,12 @@ function App() {
     } else void go({ page })
   }
 
+  async function signOut() {
+    if (!await editor.flush()) return
+    try { await logout?.() }
+    catch (error) { setMessage((error as Error).message) }
+  }
+
   return <>
     <div className={`site-grid${collapsed ? ' rail-collapsed' : ''}`}>
       {!collapsed && <button className="sidebar-scrim" onClick={() => setCollapsed(true)} aria-label="关闭侧栏" />}
@@ -366,7 +373,8 @@ function App() {
                 {editor.saving ? '保存中' : editor.dirty ? '有未保存修改' : `已保存 · 版本 ${editor.record.revision}`}</span>
               <button type="button" className="secondary ask-map" onClick={() => void askAboutMap()} aria-label="问当前节点">
                 <MessagesSquare size={16} /><span>问当前节点</span></button>
-            </> : <span><span className={online ? 'status-dot' : 'status-dot offline'} />{online ? '本机工作区' : '后端未连接'}</span>}
+            </> : <span><span className={online ? 'status-dot' : 'status-dot offline'} />{username || (online ? '本机工作区' : '后端未连接')}</span>}
+            {logout && <button className="secondary" type="button" onClick={() => void signOut()} title={username}>退出</button>}
           </div>
         </header>
         {(message || editor.notice || notice) && <div className={`notice ${notice && !message && !editor.notice ? 'notice-success' : ''}`} role="status">
@@ -407,5 +415,9 @@ function App() {
   </>
 }
 
-createRoot(document.getElementById('root')!).render(<ReactFlowProvider><App /></ReactFlowProvider>)
+createRoot(document.getElementById('root')!).render(
+  <WorkspaceAccess>{(username, logout) => <ReactFlowProvider>
+    <App key={username} username={username} logout={logout} />
+  </ReactFlowProvider>}</WorkspaceAccess>,
+)
 

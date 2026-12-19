@@ -144,13 +144,13 @@ INDEXERS = {"pptx": index_slides, "pdf": index_pdf, "docx": index_word}
 
 
 class PresentationLibrary:
-    def __init__(self, store: Store, config: Settings):
+    def __init__(self, store: Store, config: Settings,
+                 pools: tuple[ThreadPoolExecutor, ThreadPoolExecutor]):
         self.store = store
         self.config = config
         self.previews = store.directory / "presentation-previews"
         self.previews.mkdir(exist_ok=True)
-        self._index_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ppt-index")
-        self._preview_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ppt-preview")
+        self._index_pool, self._preview_pool = pools
         self._pending_indexes: set[str] = set()
         self._lock = Lock()
 
@@ -265,7 +265,3 @@ class PresentationLibrary:
         with self.store.session.begin() as session:
             session.execute(update(Deck).where(Deck.id == deck.id)
                             .values(preview_status=status, preview_error=message))
-
-    def close(self) -> None:
-        self._index_pool.shutdown(wait=True, cancel_futures=True)
-        self._preview_pool.shutdown(wait=True, cancel_futures=True)

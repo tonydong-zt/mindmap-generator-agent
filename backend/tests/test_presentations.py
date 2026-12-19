@@ -60,7 +60,7 @@ def test_standalone_import_search_and_preview(tmp_path, monkeypatch):
         assert client.get("/api/presentations/search", params={"q": "%"}).json() == []
         assert client.get(f"/api/documents/{identifier}").content == source.read_bytes()
         assert client.get("/api/jobs").json() == []
-        assert app.state.model.stages == []
+        assert app.state.workspaces.get().model.stages == []
         try:
             assert client.post(f"{endpoint}/preview").json()["status"] == "rendering"
             assert entered.wait(3)

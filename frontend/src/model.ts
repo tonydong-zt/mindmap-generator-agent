@@ -88,6 +88,9 @@ export function simpleNode(id: string, title: string, body = '', children: Knowl
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch('/api' + path, options)
   if (!response.ok) {
+    if (response.status === 401 && !path.startsWith('/auth/')) {
+      window.dispatchEvent(new Event('mindmap-session-expired'))
+    }
     const result = await response.json().catch(() => null)
     const detail = result?.detail
     const message = typeof detail === 'string' ? detail : detail?.[0]?.msg

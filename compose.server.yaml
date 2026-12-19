@@ -1,0 +1,5 @@
+services:
+  backend:
+    environment:
+      MINDMAP_ACCOUNTS_REQUIRED: "true"
+      MINDMAP_ACCOUNT_ORIGIN: ${MINDMAP_ACCOUNT_ORIGIN:?Set MINDMAP_ACCOUNT_ORIGIN to the public HTTPS origin}

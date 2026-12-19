@@ -4,6 +4,8 @@
 
 ## Docker Compose 启动
 
+已运行旧版、希望在服务器上启用注册登录和账号数据隔离时，请使用 [服务器账号版部署指南](SERVER.md)。
+
 1. 启动 Docker Desktop 或 Docker Engine。
 2. 执行 `docker compose up -d --build --wait`，打开 [本机工作台](http://127.0.0.1:8080)。首次启动时 DeepSeek API Key 默认为空，可以直接查看示例导图、编辑本机已有导图和使用课件资料库。
 3. 需要生成导图、提问或 AI 修改时，在页面左下角的「API 设置」填写自己的 Key。也可以在项目根目录复制 `.env.example` 为 `.env`，在后端设置默认 `DEEPSEEK_API_KEY`。

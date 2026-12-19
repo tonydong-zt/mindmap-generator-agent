@@ -101,7 +101,7 @@ def test_job_repair_limit_and_versions(tmp_path, fixtures):
     with TestClient(app) as client:
         job = post_job(client, fixtures["text"])
         assert job["status"] == "completed", job
-        assert app.state.model.stages == ["extract", "build", "review", "repair", "review", "repair", "review"]
+        assert app.state.workspaces.get().model.stages == ["extract", "build", "review", "repair", "review", "repair", "review"]
         events = client.get(f"/api/jobs/{job['id']}/events")
         assert events.headers["content-type"].startswith("text/event-stream")
         assert json.loads(events.text.removeprefix("data: "))["status"] == "completed"
@@ -141,7 +141,7 @@ def test_partial_import_and_invalid_citations(tmp_path, fixtures):
         job = post_job(client, fixtures["text"], broken)
         assert job["status"] == "partial" and len(job["map_ids"]) == 1
         assert job["errors"][0]["file"] == "broken.docx"
-        app.state.model.invalid_reference = True
+        app.state.workspaces.get().model.invalid_reference = True
         job = post_job(client, fixtures["text"], fixtures["docx"], mode="merged")
         assert job["status"] == "failed" and not job["map_ids"]
         assert "引用" in job["errors"][0]["message"]
