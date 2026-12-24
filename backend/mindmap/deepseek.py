@@ -124,7 +124,11 @@ class DeepSeek:
                 if choice["finish_reason"] == "length":
                     message = "DeepSeek 的回答超过输出限制" if stage == "chat" else "DeepSeek 返回的知识结构超过输出限制"
                     raise ModelOutputError(message, truncated=True)
-                return contract.model_validate_json(choice["message"]["content"])
+                content = choice["message"]["content"]
+                if content is None or isinstance(content, str) and not content.strip():
+                    raise ModelOutputError(f"DeepSeek 在 {stage} 阶段返回了空内容",
+                                           feedback="The previous response was empty. Return the full JSON object.")
+                return contract.model_validate_json(content)
             except ValidationError as error:
                 problems = error.errors(include_url=False, include_context=False, include_input=False)
                 feedback = "; ".join(
@@ -132,9 +136,10 @@ class DeepSeek:
                     f"{'.'.join(map(str, problem['loc'])) or 'root'}: {problem['type']}"
                     for problem in problems[:8]
                 )
-                raise ModelOutputError(f"DeepSeek 在 {stage} 阶段返回了无效或空的 JSON",
+                reason = "JSON 语法错误" if problems[0]["type"] == "json_invalid" else "JSON 字段校验失败"
+                raise ModelOutputError(f"DeepSeek 在 {stage} 阶段出现{reason}",
                                        feedback=feedback) from error
             except (KeyError, IndexError, TypeError) as error:
-                raise ModelOutputError(f"DeepSeek 在 {stage} 阶段返回了无效或空的 JSON") from error
+                raise ModelOutputError(f"DeepSeek 在 {stage} 阶段返回的响应缺少必要字段") from error
         raise ModelError("DeepSeek 暂时不可用")
 

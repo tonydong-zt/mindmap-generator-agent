@@ -7,10 +7,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.mindmap import documents
+from backend.mindmap.agent import draft_from_points
 from backend.mindmap.app import create_app
 from backend.mindmap.config import Settings
 from backend.mindmap.deepseek import DeepSeek, ModelError, ModelOutputError
-from backend.mindmap.schema import Extraction
+from backend.mindmap.schema import Extraction, Point, Preferences, validate_tree, walk
 from backend.mindmap.store import Job, Store
 from .fixtures import make_fixtures
 
@@ -183,6 +184,52 @@ def test_react_retries_only_the_failed_step(tmp_path, fixtures, monkeypatch, sta
     if stage == "extract":
         prior_evidence = requests[0][1]["evidence"]
         assert sum(data.get("evidence") == prior_evidence for _, data, _ in requests) == 1
+
+
+@pytest.mark.parametrize(("detail", "expected"), [("concise", 35), ("standard", 86), ("detailed", 154)])
+def test_draft_respects_limits_and_preserves_point_order(detail, expected):
+    points = [Point(title=str(i), body="definition", latex="x", sources=["source"]) for i in range(200)]
+    root, included = draft_from_points({"groups": [("chapter.pptx", [])], "points": points,
+                                        "options": Preferences(detail=detail)})
+    validate_tree(root, {"source"}, detail)
+    assert included == expected
+    assert [node.title for node, _ in walk(root) if not node.children] == [str(i) for i in range(expected)]
+    assert all(node.sources == ["source"] for node, _ in walk(root))
+
+
+@pytest.mark.parametrize(("reply", "reason"), [("", "空内容"), ("{", "语法错误"), ('{"root":{}}', "字段校验失败")])
+def test_build_failure_saves_grounded_pptx_draft(tmp_path, fixtures, monkeypatch, reply, reason):
+    monkeypatch.setattr(documents, "ocr", lambda image, config: "Precipitation")
+    calls = []
+
+    class BrokenBuild(DeepSeek):
+        def __init__(self, store, config):
+            super().__init__(store, config)
+            self.client.close()
+            self.client = httpx.Client(transport=httpx.MockTransport(self.respond))
+
+        def respond(self, request):
+            data = json.loads(json.loads(request.content)["messages"][1]["content"])
+            calls.append(data)
+            content = reply
+            if "evidence" in data:
+                content = json.dumps({"points": [{"title": "Infiltration", "sources": [data["evidence"][0]["id"]]}]})
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": content}}],
+                                             "usage": {"prompt_tokens": 100, "completion_tokens": 10}})
+
+    config = Settings(mindmap_data_dir=tmp_path / "data", deepseek_api_key="unit-test")
+    with TestClient(create_app(config, BrokenBuild)) as client:
+        job = post_job(client, fixtures["pptx"])
+        assert job["status"] == "completed", job
+        path = f"/api/maps/{job['map_ids'][0]}"
+        record = client.get(path).json()
+        root = record["content"]["root"]
+        assert root["children"][0]["title"] == "Infiltration"
+        assert root["sources"] == root["children"][0]["sources"] == [calls[0]["evidence"][0]["id"]]
+        assert client.get(path + "/sources").json()
+        assert "建树未完成" in record["warnings"][0]
+        assert reason in record["warnings"][0]
+        assert len(calls) == 3 and "server_feedback" in calls[-1]
 
 
 @pytest.mark.parametrize("stage", ["review", "repair"])

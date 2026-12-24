@@ -395,7 +395,7 @@ function App({ username, logout }: { username?: string; logout?: () => Promise<v
         {route.page === 'presentations' && <PresentationLibrary open={setPreview} />}
         {route.page === 'workspace' && <div className="workbench-grid">
           <Canvas content={editor.content} selected={selected} mapId={mapId + '-' + viewKey}
-            draft={editor.record?.warnings.some(warning => /^(提取|质量检查|局部修正)未完成/.test(warning)) ?? false}
+            draft={editor.record?.warnings.some(warning => /^(提取|建树|质量检查|局部修正)未完成/.test(warning)) ?? false}
             onSelect={select} onFold={fold} onDrag={drag} onLayout={() => editor.edit(content => ({ ...content, positions: {} }))}
             onFind={locate} onExport={exportCurrent} isExample={mapId === 'example'} />
           {selected && <Inspector key={`${mapId}-${viewKey}`} selected={node} root={editor.content.root} saved={Boolean(editor.record)}

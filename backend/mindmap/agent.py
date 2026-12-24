@@ -38,6 +38,7 @@ class State(TypedDict, total=False):
     issues: list[CheckIssue]
     rounds: int
     recoveries: int
+    draft_only: bool
     repair_stopped: bool
     map_id: str
 
@@ -66,6 +67,33 @@ def references(root: Node) -> set[str]:
 
 def all_sources(state: State) -> dict[str, Fragment]:
     return {item.id: item for _, items in state["groups"] for item in items}
+
+
+def draft_from_points(state: State) -> tuple[Node, int]:
+    """Build a bounded tree from validated extraction results without another model call."""
+    points = state["points"]
+    options = state["options"]
+    _, limit = DETAIL_LIMITS[options.detail]
+    english = options.language == "en"
+    title = "、".join(name.rsplit(".", 1)[0] for name, _ in state["groups"])[:120]
+    root = Node(id=uid()[:16], title=title or ("Course notes" if english else "课件笔记"),
+                sources=points[0].sources)
+    remaining = limit - 1
+    included = 0
+    while included < len(points) and remaining:
+        parent = root
+        if min(len(points), limit - 1) > 36:
+            if remaining < 2:
+                break
+            label = "Section" if english else "分组"
+            parent = Node(id=uid()[:16], title=f"{label} {len(root.children) + 1}", sources=points[included].sources)
+            root.children.append(parent)
+            remaining -= 1
+        batch = points[included:included + min(remaining, 36)]
+        parent.children.extend(Node(id=uid()[:16], **point.model_dump()) for point in batch)
+        included += len(batch)
+        remaining -= len(batch)
+    return root, included
 
 
 def node_payload(node: Node) -> dict:
@@ -202,13 +230,22 @@ class Agent:
                 validate_tree(root, allowed, config.detail)
                 return root
 
-            root, recoveries = ask(
-                state, "build", prompts.BUILD,
-                {"language": config.language, "detail": config.detail, "max_depth": depth,
-                 "max_nodes": count, "files": [name for name, _ in state["groups"]], "focus": state.get("focus", ""),
-                 "points": [point.model_dump(exclude_defaults=True) for point in state["points"]]},
-                ModelTree, BUILD_TOKENS[config.detail], accept, state["recoveries"],
-            )
+            try:
+                root, recoveries = ask(
+                    state, "build", prompts.BUILD,
+                    {"language": config.language, "detail": config.detail, "max_depth": depth,
+                     "max_nodes": count, "files": [name for name, _ in state["groups"]], "focus": state.get("focus", ""),
+                     "points": [point.model_dump(exclude_defaults=True) for point in state["points"]]},
+                    ModelTree, BUILD_TOKENS[config.detail], accept, state["recoveries"],
+                )
+            except (ModelOutputError, TreeSizeError) as error:
+                root, included = draft_from_points(state)
+                total = len(state["points"])
+                warning = (f"建树未完成，已按提取顺序保存可编辑草稿（{included}/{total} 个知识点），"
+                           f"请核对层级和内容。原因：{error}")
+                if included < total:
+                    warning += " 其余知识点受当前节点上限限制，未纳入草稿。"
+                return {"root": root, "draft_only": True, "warnings": [*state["warnings"], warning]}
             return {"root": root, "recoveries": recoveries}
 
         def review(state: State):
@@ -321,9 +358,11 @@ class Agent:
         for name, node in [("parse", parse), ("plan", plan), ("extract", extract), ("integrate", integrate),
                            ("build", build), ("review", review), ("repair", repair), ("save", save)]:
             graph.add_node(name, node)
-        steps = [START, "parse", "plan", "extract", "integrate", "build", "review"]
+        steps = [START, "parse", "plan", "extract", "integrate", "build"]
         for current, following in zip(steps, steps[1:]):
             graph.add_edge(current, following)
+        graph.add_conditional_edges("build", lambda state: "save" if state.get("draft_only") else "review",
+                                    {"save": "save", "review": "review"})
         graph.add_conditional_edges("review", lambda state: "repair" if (
             state["issues"] and state["rounds"] < 2 and not state.get("repair_stopped")
         ) else "save",
