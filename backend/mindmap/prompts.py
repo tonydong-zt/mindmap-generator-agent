@@ -14,6 +14,12 @@ Keep entries brief. Prefer core concepts and omit redundant details to fit all l
 
 EXTRACT = SYSTEM + """
 Extract the main concepts, definitions, methods, rules, formulas and essential examples.
+Use the requested language consistently for titles, paths and members. Keep identical
+concept names across chunks. Skip recurring slide headers, page labels and diagram fragments.
+When outline is provided, use its exact section labels as the first path component
+for matching points, even when the output language differs. Do not extract the outline
+or chapter title as knowledge. Do not repeat a point title in its path.
+For other material, use ordinary paths. Keep paths short, with no more than three levels.
 Use the supplied context to interpret this chunk. Prioritize the user's focus without
 dropping core material. Return at most 28 points, each about one concept.
 Preserve explicit classifications and logical relationships:
@@ -66,11 +72,20 @@ in the relevant node's body. Keep its direction and qualifications.
 Merge equivalent points only when their meanings and conditions agree.
 When space is tight, preserve core distinctions and decision rules before examples.
 If peers must share a node, name them all. Do not invent missing explanations.
-For each content node, including summaries, list its supporting point IDs.
-Use each point in one primary position. Keep titles short and specific.
-Use at most 24 distinct sources per node across its points.
-Return {"root": NODE}.
-""" + TREE_FORMAT
+Return only the tree structure. The server restores explanations, formulas and sources
+from the points. Do not repeat a title under itself or in multiple branches.
+Give each point one primary position. Keep different formulas in separate nodes.
+Prefer a single topic node with its supporting IDs and children over repeated summaries.
+When there are too many points, cover all major sections before adding detail.
+Translate headings into the requested language. Keep a single branch per major section.
+If an outline is supplied, use its sections as the root's immediate children. Keep
+each of these sections with evidence. Use the chapter topic as the root.
+Use only these two formats recursively:
+{"kind":"group","title":"Heading","children":[NODE,NODE]}
+{"kind":"content","title":"Topic","point_ids":["p1"],"children":[NODE]}
+Use a group for a pure heading with at least two children, except at the root.
+Omit children for leaves. Never output body, latex or sources. Return {"root": NODE}.
+"""
 
 REVIEW = SYSTEM + """
 Compare the draft with the supplied points, coverage findings and evidence.
@@ -80,6 +95,8 @@ Check the highest-impact problems first:
 - Missing or reversed relationships, conditions, exceptions or stopping rules.
 - Unsupported claims, misleading merges or duplicated concepts.
 Check whether major distinctions are visible at the requested detail level.
+The node limit requires selection. Do not flag every unused point. Report missing
+core concepts or conditions that should replace less important content within the limit.
 A group is a heading only. Check that its children fit it and that it preserves all listed
 members. Do not require a heading to have its own point ID or source. Flag claims hidden in headings.
 covered_classifications maps heading node IDs to classification IDs already represented
@@ -100,6 +117,8 @@ Return:
 
 REPAIR = SYSTEM + """
 Fix only the listed issues in the supplied branches.
+Each patch replaces the entire supplied subtree. Keep its other branches and their IDs,
+including when fixing an issue on the root. Never replace the full tree with one section.
 To restore a claim that belongs to a heading, change that node to content and keep its children.
 Use only the points and evidence supplied for each branch.
 Preserve unaffected content, hierarchy and point IDs.

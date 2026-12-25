@@ -32,7 +32,7 @@ class State(TypedDict, total=False):
     options: Preferences
     groups: list[tuple[str, list[Fragment]]]
     warnings: list[str]
-    work: list[tuple[str, str, list[Fragment], Fragment | None]]
+    work: list[tuple[str, str, list[Fragment], Fragment | None, list[str]]]
     points: list[ExtractedPoint]
     root: Node
     mapping: dict[str, list[str]]
@@ -80,23 +80,7 @@ def draft_from_points(state: State) -> tuple[Node, int]:
     title = "、".join(name.rsplit(".", 1)[0] for name, _ in state["groups"])[:120]
     root = Node(id=uid()[:16], kind="group", title=title or ("Course notes" if english else "课件笔记"))
     if any(getattr(point, "path", []) for point in points):
-        parents = {}
-        included = 0
-        for point in points:
-            document = point.sources[0].rsplit("-", 1)[0]
-            path = tuple(point.path)
-            parent = parents.get((document, path), root)
-            if included >= limit - 1 or len(path) + 2 > depth or len(parent.children) >= 36:
-                continue
-            if path and parent is root:
-                continue
-            node = Node(id=uid()[:16], title=point.title, body=point.body, latex=point.latex,
-                        sources=point.sources)
-            parent.children.append(node)
-            parents[document, (*path, point.title)] = node
-            included += 1
-        if included:
-            return root, included
+        return knowledge.draft(root, points, depth, limit)
     remaining = limit - 1
     included = 0
     while included < len(points) and remaining:
@@ -196,9 +180,10 @@ class Agent:
             work = []
             for filename, fragments in state["groups"]:
                 previous = None
+                outline = documents.outline(fragments)
                 for group in documents.chunks(fragments):
                     locations = list(dict.fromkeys(item.locator for item in group))
-                    work.append((filename, " → ".join(locations[:8]), group, previous))
+                    work.append((filename, " → ".join(locations[:8]), group, previous, outline))
                     previous = group[-1]
             return {"work": work}
 
@@ -206,7 +191,7 @@ class Agent:
             points: list[ExtractedPoint] = []
             recoveries = state["recoveries"]
             omitted: list[str] = []
-            for index, (filename, scope, batch, previous) in enumerate(state["work"], 1):
+            for index, (filename, scope, batch, previous, outline) in enumerate(state["work"], 1):
                 progress("extract", step=index, steps=len(state["work"]))
                 config = state["options"]
                 current = {item.id for item in batch}
@@ -227,7 +212,7 @@ class Agent:
                         state, "extract", prompts.EXTRACT,
                         {"language": config.language, "detail": config.detail, "file": filename,
                          "section": scope, "focus": state.get("focus", ""),
-                         "context": context, "evidence": [item.evidence() for item in batch]},
+                         "outline": outline, "context": context, "evidence": [item.evidence() for item in batch]},
                         Extraction, OUTPUT_TOKENS["extract"], accept, recoveries,
                         step=index, steps=len(state["work"]),
                     )
@@ -260,7 +245,11 @@ class Agent:
 
             def accept(result: GeneratedTree) -> Node:
                 mapping.clear()
-                root = knowledge.materialize(result.root, state["indexed"], mapping)
+                indexed = state["indexed"]
+                if any(key not in indexed for node, _ in walk(result.root) for key in node.point_ids):
+                    raise ModelOutputError("模型返回了未知知识点 ID", feedback="Use only supplied point IDs.")
+                plan = knowledge.compact(result.root, indexed, depth)
+                root = knowledge.materialize(plan, indexed, mapping, hydrate=True)
                 check_sources(references(root), allowed)
                 validate_tree(root, allowed, config.detail)
                 return root
@@ -270,7 +259,8 @@ class Agent:
                     state, "build", prompts.BUILD,
                     {"language": config.language, "detail": config.detail, "max_depth": depth,
                      "max_nodes": count, "files": [name for name, _ in state["groups"]], "focus": state.get("focus", ""),
-                     "points": knowledge.payload(state["indexed"])},
+                     "outline": [title for group in state["groups"] for title in documents.outline(group[1])],
+                     "points": knowledge.plan_points(state["indexed"])},
                     GeneratedTree, BUILD_TOKENS[config.detail], accept, state["recoveries"],
                 )
             except (ModelError, TreeSizeError) as error:
@@ -325,6 +315,8 @@ class Agent:
                         "warnings": [*state["warnings"], f"质量检查未完成，已保存可编辑草稿：{error}"]}
             reported = {key for issue in issues for key in issue.point_ids}
             unreported = [key for key in missing if key not in reported]
+            if len(state["indexed"]) > DETAIL_LIMITS[state["options"].detail][1]:
+                unreported = []
             if unreported:
                 titles = "、".join(state["indexed"][key].title for key in unreported[:5])
                 issues.append(CheckIssue(node_id=root.id, kind="missing", point_ids=unreported[:160],
@@ -400,10 +392,12 @@ class Agent:
                 current = {key for node, _ in walk(updated_root) for key in mapping[node.id]}
                 current.update(key for ids in knowledge.classifications(updated_root, indexed, mapping).values()
                                for key in ids)
-                removable = {key for issue in actionable if issue.kind in {"duplicate", "unsupported"}
+                removable = {key for issue in actionable if issue.kind == "unsupported"
                              for key in issue.point_ids}
                 if previous - current - removable:
                     raise ModelOutputError("修正遗漏已有知识点", feedback="Preserve all unaffected point IDs.")
+                if len(root.children) > 1 and len(updated_root.children) < 2:
+                    raise ModelOutputError("修正丢失主要章节", feedback="Keep the main branches of the full tree.")
                 return updated_root
 
             try:

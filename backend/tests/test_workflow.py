@@ -69,6 +69,67 @@ def post_job(client, *paths: Path, mode="independent", detail="standard"):
     return get_job(client, response.json()["id"])
 
 
+def test_repeated_agenda_keeps_source_pages_and_distinct_content():
+    fragments = [documents.Fragment(f"d-{page}", str(page), page, "One\nTwo\nThree") for page in range(1, 4)]
+    fragments += [documents.Fragment("d-4", "4", 4, "One\nTwo\nFour")]
+    assert documents.outline(fragments) == ["One", "Two", "Three"]
+    assert [item.id for chunk in documents.chunks(fragments) for item in chunk] == ["d-1", "d-4"]
+    assert len(fragments) == 4
+
+
+def test_compact_tree_retains_formulas_and_deduplicates_headings():
+    points = knowledge.integrate([
+        ExtractedPoint(title="Rates", path=["Rates"], body="First", latex="x+y", sources=["d-1"]),
+        ExtractedPoint(title="Rate", body="Second", latex="x-y", sources=["d-2"]),
+    ])
+    plan = GeneratedNode(kind="group", title="Rates", children=[
+        GeneratedNode(title="Rates", point_ids=["p1"]),
+        GeneratedNode(title="Rate", point_ids=["p2"]),
+        GeneratedNode(title="Rate", point_ids=["p2"]),
+    ])
+    root = knowledge.materialize(knowledge.compact(plan, points, 4), points, {}, hydrate=True)
+    assert root.latex == "x+y" and root.sources == ["d-1"]
+    assert len(root.children) == 1 and root.children[0].latex == "x-y"
+    assert root.children[0].sources == ["d-2"]
+
+
+def test_draft_covers_late_sections_before_exhausting_limit():
+    points = [ExtractedPoint(title=f"Topic {i}", path=["First"], body="Detail", sources=[f"d-{i}"])
+              for i in range(45)]
+    points += [ExtractedPoint(title=title, path=["Last"], body="Detail", sources=["d-50"])
+               for title in ("A", "B")]
+    indexed = knowledge.integrate(points)
+    root, _ = draft_from_points({"groups": [("chapter.pptx", [])], "points": list(indexed.values()),
+                                  "options": Preferences(detail="concise")})
+    assert [child.title for child in root.children] == ["First", "Last"]
+    assert [child.title for child in root.children[1].children] == ["A", "B"]
+    validate_tree(root, {f"d-{i}" for i in range(51)}, "concise")
+
+
+def test_repair_cannot_remove_other_branches_as_duplicates(tmp_path, fixtures):
+    class BadRepair(ScriptedDeepSeek):
+        def request(self, job_id, stage, prompt, data, contract, max_tokens):
+            if stage == "extract":
+                value = {"points": [{"title": "Topics", "members": ["One", "Two"],
+                                     "sources": [data["evidence"][0]["id"]]}]}
+            elif stage == "build":
+                value = {"root": {"title": "Topics", "kind": "group", "children": [
+                    {"title": "One", "point_ids": ["p2"]}, {"title": "Two", "point_ids": ["p3"]}]}}
+            elif stage == "review":
+                value = {"issues": [{"kind": "duplicate", "node_id": data["draft"]["id"],
+                                     "message": "Check branch", "point_ids": ["p3"]}]}
+            else:
+                value = {"patches": [{"branch": 1, "replacement": {"title": "One", "point_ids": ["p2"]}}]}
+            return contract.model_validate(value)
+
+    app = create_app(Settings(mindmap_data_dir=tmp_path / "data"), BadRepair)
+    with TestClient(app) as client:
+        job = post_job(client, fixtures["text"])
+        record = client.get("/api/maps/" + job["map_ids"][0]).json()
+        assert [child["title"] for child in record["content"]["root"]["children"]] == ["One", "Two"]
+        assert any("修正遗漏已有知识点" in message for message in record["warnings"])
+
+
 def test_classification_and_formula_identity():
     points = knowledge.integrate([
         ExtractedPoint(title="Methods", members=["A", "B"], sources=["d-1"]),
@@ -258,8 +319,8 @@ def test_react_retries_only_the_failed_step(tmp_path, fixtures, monkeypatch, sta
                 if current == "build":
                     node = {"title": "Evaporation", "point_ids": [data["points"][0]["id"]]}
                     root = node
-                    for _ in range(5):
-                        root = {**node, "children": [root]}
+                    for index in range(5):
+                        root = {**node, "title": f"Level {index}", "children": [root]}
                     return contract.model_validate({"root": root})
                 raise ModelOutputError("invalid model reply", truncated=current == "review")
             return super().request(job_id, current, prompt, data, contract, max_tokens)

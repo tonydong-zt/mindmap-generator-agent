@@ -3,6 +3,7 @@ import re
 import shutil
 import subprocess
 import unicodedata
+from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,12 +58,33 @@ def split_text(text: str):
         yield text
 
 
+def outline(fragments: list[Fragment]) -> list[str]:
+    """Use a recurring multi-line agenda as the shared vocabulary for every chunk."""
+    candidates = Counter(item.text for item in fragments if item.page is not None and not item.ocr
+                         and 3 <= len(item.text.splitlines()) <= 16 and len(item.text) <= 400)
+    if candidates:
+        text, count = candidates.most_common(1)[0]
+        if count >= 3 and all(any(char.isalpha() for char in line) for line in text.splitlines()):
+            return text.splitlines()
+    return []
+
+
 def chunks(fragments: list[Fragment]) -> list[list[Fragment]]:
+    # Repeated slide headings and agenda blocks remain in the source index.
+    # Send each verbatim block once, keeping distinct explanations and OCR intact.
+    repeated = Counter(item.text for item in fragments if not item.ocr and item.page is not None
+                       and len(item.text) <= 400 and any(char.isalpha() for char in item.text))
+    seen = set()
     result: list[list[Fragment]] = []
     size = 0
     for fragment in fragments:
+        text = fragment.text
+        if not fragment.ocr and repeated[text] >= 3:
+            if text in seen:
+                continue
+            seen.add(text)
         length = len(fragment.text) + len(fragment.locator) + 80
-        if not result or size + length > CHUNK_CHARS:
+        if not result or size + length > CHUNK_CHARS or len(result[-1]) >= 24:
             result.append([])
             size = 0
         result[-1].append(fragment)

@@ -1,6 +1,6 @@
 """Generation-only knowledge points and their mapping to the editable tree."""
 
-from collections import defaultdict
+from collections import defaultdict, deque
 
 from .deepseek import ModelOutputError
 from .schema import ExtractedPoint, GeneratedNode, Node, walk
@@ -11,22 +11,29 @@ def unique(values):
     return list(dict.fromkeys(values))
 
 
+def title_key(title: str) -> str:
+    return " ".join(title.casefold().split())
+
+
 def integrate(points: list[ExtractedPoint]) -> dict[str, ExtractedPoint]:
     # A heading or list entry can be expanded by a later chunk in the same document.
     groups = defaultdict(dict)
     details = defaultdict(list)
     member_lists = []
+    titles = {}
     for point in points:
         document = point.sources[0].rsplit("-", 1)[0]
-        path = tuple(point.path)
-        for index, title in enumerate(path):
-            groups[document, path[:index], title].setdefault(("", ""), []).extend(point.sources)
-        key = (document, path, point.title)
+        names = [titles.setdefault((document, title_key(name)), name) for name in [*point.path, point.title]]
+        title = names[-1]
+        path = tuple(name for name in unique(names[:-1]) if name != title)
+        for index, heading in enumerate(path):
+            groups[document, path[:index], heading].setdefault(("", ""), []).extend(point.sources)
+        key = (document, path, title)
         content = (point.body, point.latex)
         groups[key].setdefault(content, []).extend(point.sources)
         details[*key, *content].append(point)
         if point.members:
-            member_lists.append((document, (*path, point.title), point))
+            member_lists.append((document, (*path, title), point))
 
     # A list may name a topic already explained under a more specific heading.
     # Reuse a unique match within the document, retaining ambiguous paths separately.
@@ -34,7 +41,10 @@ def integrate(points: list[ExtractedPoint]) -> dict[str, ExtractedPoint]:
     for key in groups:
         names[key[0], key[2]].append(key)
     for document, path, point in member_lists:
-        for title in point.members:
+        for name in point.members:
+            title = titles.setdefault((document, title_key(name)), name)
+            if title in path:
+                continue
             key = (document, path, title)
             matches = names[document, title]
             if key not in groups and len(matches) == 1:
@@ -48,7 +58,8 @@ def integrate(points: list[ExtractedPoint]) -> dict[str, ExtractedPoint]:
             items = details[document, path, title, body, latex]
             if implicit:
                 items += details[document, path, title, "", ""]
-            members = unique(name for item in items for name in item.members)
+            members = unique(titles[document, title_key(name)] for item in items for name in item.members
+                             if titles[document, title_key(name)] not in (*path, title))
             links = list({(link.relation, link.target): link for item in items for link in item.links}.values())
             result[f"p{len(result) + 1}"] = ExtractedPoint(
                 title=title, path=list(path), body=body, latex=latex,
@@ -78,8 +89,141 @@ def is_heading(point: ExtractedPoint) -> bool:
     return not (point.body or point.latex or point.links)
 
 
+def plan_points(points: dict[str, ExtractedPoint]) -> list[dict]:
+    rows = payload(points)
+    for row in rows:
+        row.pop("sources")
+        if "body" in row:
+            row["body"] = row["body"][:100]
+    return rows
+
+
+def draft(root: Node, points: list[ExtractedPoint], depth: int, limit: int) -> tuple[Node, int]:
+    """Select across branches before spending the remaining space on deeper details."""
+    parents = {}
+    branches = defaultdict(list)
+    merged = defaultdict(list)
+    seen = {}
+    levels = {root.id: 1}
+    ancestors = {}
+    for point in points:
+        document = point.sources[0].rsplit("-", 1)[0]
+        path = tuple(point.path)
+        parent = parents.get((document, path), root)
+        if path and parent is root:
+            continue
+        while levels[parent.id] >= depth:
+            parent = ancestors[parent.id]
+        name = title_key(point.title)
+        candidates = branches[parent.id]
+        key = (document, path[:1], name, point.latex)
+        existing = seen.get(key)
+        if existing:
+            sources = unique(existing.sources + point.sources)
+            body = "\n".join(unique(v for v in (existing.body, point.body) if v))
+            if len(sources) > 24 or len(body) > 3000:
+                continue
+            existing.sources = sources
+            existing.body = body
+            node = existing
+        else:
+            node = Node(id=uid()[:16], title=point.title, body=point.body, latex=point.latex, sources=point.sources)
+            candidates.append(node)
+            seen[key] = node
+            ancestors[node.id] = parent
+            levels[node.id] = levels[parent.id] + 1
+        parents[document, (*path, point.title)] = node
+        merged[node.id].append(point)
+
+    # A single heading with no explanation can be folded into its only child.
+    def collapse(node):
+        children = [collapse(child) for child in branches[node.id]]
+        if node is not root and not node.body and not node.latex and len(children) == 1 and not any(
+                point.members for point in merged[node.id]):
+            child = children[0]
+            sources = unique(child.sources + node.sources)
+            if len(sources) <= 24:
+                child.sources = sources
+                merged[child.id].extend(merged[node.id])
+                return child
+        # Do not let a list of empty navigation labels crowd out explanations.
+        if node is not root and len(children) > 1 and all(not child.body and not child.latex and
+                                                          not branches[child.id] for child in children):
+            body = node.body + "\n" + "、".join(child.title for child in children)
+            sources = unique(node.sources + [s for child in children for s in child.sources])
+            if node.body and len(body) <= 3000 and len(sources) <= 24:
+                node.body = body
+                node.sources = sources
+                for child in children:
+                    merged[node.id].extend(merged[child.id])
+                children = []
+        if node is not root:
+            # Prefer branches with substantive children over bare lists and repeated headings.
+            children.sort(key=lambda child: (-sum(bool(item.body or item.latex) for item in branches[child.id]),
+                                             not (child.body or child.latex)))
+        branches[node.id] = children
+        return node
+
+    collapse(root)
+    queue = deque([(root, iter(branches[root.id]))])
+    count = included = 0
+    while queue and count < limit - 1:
+        parent, children = queue.popleft()
+        child = next(children, None)
+        if child is None or len(parent.children) >= 36:
+            continue
+        parent.children.append(child)
+        count += 1
+        included += len(merged[child.id])
+        if branches[child.id]:
+            queue.append((child, iter(branches[child.id])))
+        queue.append((parent, children))
+    return root, included
+
+
+def compact(model: GeneratedNode, points: dict[str, ExtractedPoint], depth: int) -> GeneratedNode:
+    """Merge redundant headings and remove unnecessary levels before tree validation."""
+    def combine(left, right):
+        ids = unique(left.point_ids + right.point_ids)
+        evidence = [points[key] for key in ids]
+        if len({point.sources[0].rsplit("-", 1)[0] for point in evidence}) > 1:
+            return None
+        if len({point.latex for point in evidence if point.latex}) > 1:
+            return None
+        if len({source for point in evidence for source in point.sources}) > 24:
+            return None
+        return GeneratedNode(title=left.title, kind="content" if ids else "group", point_ids=ids,
+                             children=left.children + right.children)
+
+    def visit(node, level):
+        children = []
+        pending = list(node.children)
+        while pending:
+            child = pending.pop(0)
+            if title_key(node.title) == title_key(child.title):
+                merged = combine(node.model_copy(update={"children": []}), child)
+                if merged:
+                    node = merged
+                    pending[:0] = child.children
+                    continue
+            if child.kind == "group" and child.children and (len(child.children) == 1 or level + 1 >= depth):
+                pending[:0] = child.children
+                continue
+            for index, sibling in enumerate(children):
+                if title_key(sibling.title) == title_key(child.title):
+                    merged = combine(sibling, child)
+                    if merged:
+                        children[index] = merged
+                        break
+            else:
+                children.append(child)
+        return node.model_copy(update={"children": [visit(child, level + 1) for child in children]})
+
+    return visit(model, 1)
+
+
 def materialize(model: GeneratedNode, points: dict[str, ExtractedPoint], mapping: dict[str, list[str]],
-                existing: Node | None = None, *, is_root: bool = True) -> Node:
+                existing: Node | None = None, *, is_root: bool = True, hydrate: bool = False) -> Node:
     if model.kind == "group" and len(model.children) < (1 if is_root else 2):
         raise ModelOutputError("结构节点缺少子节点", feedback="Use at least two children per group, except the root.")
     if model.kind == "group" and any(child.title == model.title for child in model.children):
@@ -94,7 +238,7 @@ def materialize(model: GeneratedNode, points: dict[str, ExtractedPoint], mapping
     node_id = existing.id if existing else uid()[:16]
     mapping[node_id] = ids
     previous = {child.title: child for child in existing.children} if existing else {}
-    children = [materialize(child, points, mapping, previous.pop(child.title, None), is_root=False)
+    children = [materialize(child, points, mapping, previous.pop(child.title, None), is_root=False, hydrate=hydrate)
                 for child in model.children]
     if len(ids) == 1 and len(children) >= 2 and not model.latex:
         point = points[ids[0]]
@@ -104,7 +248,22 @@ def materialize(model: GeneratedNode, points: dict[str, ExtractedPoint], mapping
                         for key in mapping[child.id]) for child in children)):
             mapping[node_id] = []
             return Node(id=node_id, kind="group", title=model.title, children=children)
-    return Node(id=node_id, kind=model.kind, title=model.title, body=model.body, latex=model.latex,
+    body, latex = model.body, model.latex
+    if hydrate and ids:
+        formulas = unique(points[key].latex for key in ids if points[key].latex)
+        latex = formulas[0] if len(formulas) == 1 else ""
+        parts = []
+        for key in ids:
+            point = points[key]
+            text = point.body
+            if len(formulas) > 1 and point.latex:
+                text = f"{text} {point.latex}".strip()
+            if text and text not in parts:
+                parts.append(text)
+        body = "\n".join(parts)
+        if len(body) > 3000:
+            raise ModelOutputError("合并的知识点过多", feedback="Use fewer points per node, each with a short explanation.")
+    return Node(id=node_id, kind=model.kind, title=model.title, body=body, latex=latex,
                 sources=sources, children=children)
 
 
