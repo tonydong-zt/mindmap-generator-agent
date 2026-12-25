@@ -14,6 +14,44 @@ async function download(page: Page, format: string) {
   return readFile(await artifact.path())
 }
 
+test('library deletion confirms the exact affected maps and updates both lists', async ({ page }) => {
+  const map = { id: 'm1', title: '复习笔记', revision: 2, job_id: 'job', source_names: ['课件.pdf'],
+    created_at: '2026-12-01T00:00:00Z' }
+  const deck = { id: 'd1', name: '课件.pdf', kind: 'pdf', index_status: 'ready', maps: [map] }
+  const deleted: string[] = []
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url())
+    if (route.request().method() === 'DELETE') {
+      deleted.push(url.pathname + url.search)
+      return route.fulfill({ json: { deleted: true } })
+    }
+    if (url.pathname === '/api/auth/session') return route.fulfill({ json: { enabled: false } })
+    if (url.pathname === '/api/maps') return route.fulfill({ json: [map, { ...map, id: 'm2', title: '单独删除', job_id: 'other' }] })
+    if (url.pathname === '/api/presentations') return route.fulfill({ json: deleted.length < 2 ? [deck] : [] })
+    if (url.pathname === '/api/jobs') return route.fulfill({ json: [] })
+    return route.fulfill({ json: { ok: true, language: 'zh', mode: 'independent', detail: 'standard' } })
+  })
+  await page.goto('/library')
+  await page.getByRole('button', { name: '删除导图 单独删除' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: '取消' }).click()
+  expect(deleted).toEqual([])
+  await page.getByRole('button', { name: '删除导图 单独删除' }).click()
+  await dialog.getByRole('button', { name: '确认删除' }).click()
+  await expect(page.getByRole('button', { name: '删除导图 单独删除' })).toHaveCount(0)
+  await page.getByRole('button', { name: '课件资料库' }).click()
+  await page.getByRole('button', { name: '删除课件 课件.pdf' }).click()
+  await expect(dialog.getByText('复习笔记')).toBeVisible()
+  const confirm = dialog.getByRole('button', { name: '确认删除' })
+  await expect(confirm).toBeDisabled()
+  await dialog.getByRole('checkbox').check()
+  await confirm.click()
+  await expect(page.getByRole('button', { name: '删除课件 课件.pdf' })).toHaveCount(0)
+  expect(deleted).toEqual(['/api/maps/m2?revision=2', '/api/presentations/d1?map_ids=m1'])
+  await page.getByRole('button', { name: '导图库' }).click()
+  await expect(page.getByRole('button', { name: '删除导图 复习笔记' })).toHaveCount(0)
+})
+
 test('group headings show descendant sources and can become content nodes', async ({ page }) => {
   const leaf = (id: string, title: string) => ({ id, title, body: '', latex: '', children: [], sources: ['ref'] })
   const root = { ...leaf('root', '实验'), children: [{

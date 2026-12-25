@@ -55,6 +55,8 @@ def test_account_authentication_and_workspace_isolation(tmp_path):
                      f"/presentations/{deck_id}", f"/presentations/{deck_id}/preview"):
             assert visitor.get("/api" + path).status_code == 404
         assert visitor.post(f"/api/presentations/{deck_id}/preview").status_code == 404
+        assert visitor.delete(f"/api/maps/{map_id}").status_code == 404
+        assert visitor.delete(f"/api/presentations/{deck_id}", params={"map_ids": map_id}).status_code == 404
 
         expired_token = owner.cookies.get(SESSION_COOKIE)
         assert owner.post("/api/auth/logout").json()["username"] is None

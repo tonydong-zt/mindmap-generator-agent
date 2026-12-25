@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import SecretStr, ValidationError
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.sqlite import insert
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -29,7 +29,8 @@ from .office import download_authorized, playback_source_url, player_configurati
 from .presentations import word_bookmark
 from .schema import (AiEdit, ChatAnswer, ChatRequest, Detail, Language, Mode, Node,
                      Preferences, RestoreMap, SaveMap, validate_tree, walk)
-from .store import Deck, Document, Job, MindMap, Preference, Revision, Slide, Source, Store, Usage, now, snapshot, uid
+from .store import (Deck, Document, Job, MindMap, Preference, Revision, Slide, Source, Store,
+                    Usage, now, remove_maps, snapshot, uid)
 from .workspaces import Workspace, Workspaces
 
 TERMINAL = {"completed", "partial", "failed", "interrupted"}
@@ -336,8 +337,23 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
     @app.get("/api/presentations")
     def decks():
         with store().session() as session:
+            linked = {}
+            for row in session.execute(select(MindMap.id, MindMap.title, MindMap.document_ids)):
+                for doc_id in row.document_ids:
+                    linked.setdefault(doc_id, []).append({"id": row.id, "title": row.title})
             rows = session.scalars(select(Deck).order_by(Deck.created_at.desc(), Deck.id))
-            return [{**snapshot(row), "kind": row.kind} for row in rows]
+            return [{**snapshot(row), "kind": row.kind, "maps": linked.get(row.id, [])} for row in rows]
+
+    @app.delete("/api/presentations/{deck_id}")
+    def delete_deck(deck_id: str, map_ids: Annotated[list[str] | None, Query()] = None):
+        try:
+            if not workspace.get().library.remove(deck_id, set(map_ids or [])):
+                raise HTTPException(404, "课件不在资料库中")
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        except OSError as error:
+            raise HTTPException(503, "课件文件暂时无法删除，请稍后重试") from error
+        return {"deleted": True}
 
     @app.post("/api/presentations", status_code=202)
     async def upload_decks(files: Annotated[list[UploadFile], File()]):
@@ -520,6 +536,19 @@ def create_app(config: Settings | None = None, model_factory=DeepSeek) -> FastAP
     def map_detail(map_id: str):
         with store().session() as session:
             return snapshot(require_record(session, MindMap, map_id))
+
+    @app.delete("/api/maps/{map_id}")
+    def delete_map(map_id: str, revision: int | None = None):
+        with store().session.begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            record = require_record(session, MindMap, map_id)
+            if revision is not None and record.revision != revision:
+                raise HTTPException(409, "导图已有新版本，请刷新后再删除")
+            try:
+                remove_maps(session, [record])
+            except ValueError as error:
+                raise HTTPException(409, str(error)) from error
+        return {"deleted": True}
 
     def persist(map_id: str, expected: int, content: dict, kind: str) -> dict:
         with store().session.begin() as session:

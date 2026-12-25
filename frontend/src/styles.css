@@ -140,6 +140,17 @@ svg { flex-shrink: 0; }
   color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
 .library-search input { flex: 1; min-width: 0; padding: 8px 0; font-size: 13px; }
 .library-list { display: grid; }
+.library-entry { display: flex; align-items: center; min-width: 0; border-bottom: 1px solid var(--line); }
+.library-entry .library-row { border: 0; }
+.library-delete { flex-shrink: 0; color: var(--muted); }
+.library-delete:hover:not(:disabled) { color: #a52e2e; background: #fff0ee; }
+.delete-dialog { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.delete-dialog h2 { font-size: 19px; font-weight: 700; margin-bottom: 12px; }
+.delete-dialog p { margin-top: 8px; }
+.delete-dialog ul { margin: 10px 0; padding-left: 20px; list-style: disc; max-height: 160px; overflow: auto; }
+.delete-dialog label { display: flex; gap: 8px; align-items: center; }
+.delete-dialog .key-actions { margin-top: 18px; justify-content: flex-end; }
+.delete-dialog .danger-button { background: #a52e2e; }
 .library-row { display: flex; align-items: center; width: 100%; gap: 12px; padding: 11px 8px; min-width: 0;
   border-bottom: 1px solid var(--line); text-align: left; }
 .library-row:hover { background: var(--wash); }

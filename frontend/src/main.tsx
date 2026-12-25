@@ -79,6 +79,22 @@ function App({ username, logout }: { username?: string; logout?: () => Promise<v
     setMessage('')
   }
 
+  function deleted(ids: string[]) {
+    const remaining = maps.filter(item => !ids.includes(item.id))
+    setMaps(remaining)
+    setJob(current => current && { ...current, map_ids: current.map_ids.filter(id => !ids.includes(id)) })
+    if (ids.includes(mapId)) {
+      editor.load(null)
+      setSources([])
+      setVersions([])
+      select(null)
+    }
+    if (chatContext && ids.includes(chatContext.mapId)) setChatContext(null)
+    if (route.page === 'library' && route.folder && !remaining.some(item => item.job_id === route.folder)) {
+      navigate({ page: 'library' }, true)
+    }
+  }
+
   function navigate(next: Route, replaceUrl = false) {
     const url = new URL('/' + next.page, location.origin)
     if (next.page === 'workspace' && next.map) url.searchParams.set('map', next.map)
@@ -391,8 +407,8 @@ function App({ username, logout }: { username?: string; logout?: () => Promise<v
           </div>
         {route.page === 'library' && <Library groups={groups} folder={route.folder}
           open={id => void openMap(id)} openFolder={folder => void go({ page: 'library', folder })}
-          create={() => void startWork()} />}
-        {route.page === 'presentations' && <PresentationLibrary open={setPreview} />}
+          create={() => void startWork()} deleted={deleted} />}
+        {route.page === 'presentations' && <PresentationLibrary open={setPreview} deleted={deleted} />}
         {route.page === 'workspace' && <div className="workbench-grid">
           <Canvas content={editor.content} selected={selected} mapId={mapId + '-' + viewKey}
             draft={editor.record?.warnings.some(warning => /^(提取|建树|质量检查|局部修正)未完成/.test(warning)) ?? false}

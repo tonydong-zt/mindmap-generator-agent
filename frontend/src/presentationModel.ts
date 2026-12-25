@@ -4,6 +4,7 @@ export type IndexStatus = 'queued' | 'indexing' | 'ready' | 'failed'
 export type PreviewStatus = 'idle' | 'rendering' | 'ready' | 'failed'
 
 export type Presentation = {
+  maps?: { id: string; title: string }[]
   id: string
   name: string
   kind: CoursewareKind

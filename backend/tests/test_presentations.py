@@ -11,9 +11,9 @@ from pydantic import SecretStr
 from backend.mindmap import presentations
 from backend.mindmap.app import create_app
 from backend.mindmap.config import Settings
-from backend.mindmap.store import Document, Job, MindMap, Source, Store
+from backend.mindmap.store import Document, Job, MindMap, Revision, Source, Store
 from .fixtures import write_preview_docx, write_preview_pptx, write_text_pdf
-from .test_workflow import ScriptedDeepSeek
+from .test_workflow import ScriptedDeepSeek, post_job
 
 
 def await_status(client: TestClient, endpoint: str, field: str, success: str) -> dict:
@@ -65,6 +65,7 @@ def test_standalone_import_search_and_preview(tmp_path, monkeypatch):
             assert client.post(f"{endpoint}/preview").json()["status"] == "rendering"
             assert entered.wait(3)
             assert client.post(f"{endpoint}/preview").json()["status"] == "rendering"
+            assert client.delete(endpoint).status_code == 409
         finally:
             finish.set()
         await_status(client, endpoint, "preview_status", "ready")
@@ -72,6 +73,45 @@ def test_standalone_import_search_and_preview(tmp_path, monkeypatch):
         assert len(conversions) == 1
         partial = client.get(f"{endpoint}/preview", headers={"Range": "bytes=0-4"})
         assert partial.status_code == 206 and partial.content == b"%PDF-"
+        assert client.delete(endpoint).status_code == 200
+        assert client.get(endpoint).status_code == 404
+        assert client.get("/api/presentations/search", params={"q": "地下"}).json() == []
+        assert not (tmp_path / "data" / "uploads" / f"{identifier}.pptx").exists()
+        assert not (tmp_path / "data" / "presentation-previews" / f"{identifier}.pdf").exists()
+
+
+def test_delete_map_and_linked_courseware(tmp_path):
+    config = Settings(mindmap_data_dir=tmp_path / "data")
+    pdf = tmp_path / "water.pdf"
+    write_text_pdf(pdf)
+    with TestClient(create_app(config, ScriptedDeepSeek)) as client:
+        job = post_job(client, pdf, pdf)
+        first, second = job["map_ids"]
+        decks = client.get("/api/presentations").json()
+        by_map = {deck["maps"][0]["id"]: deck["id"] for deck in decks}
+        for identifier in by_map.values():
+            await_status(client, f"/api/presentations/{identifier}", "index_status", "ready")
+        assert client.delete(f"/api/maps/{first}?revision=2").status_code == 409
+        assert client.delete(f"/api/maps/{first}?revision=1").status_code == 200
+        assert client.get(f"/api/maps/{first}").status_code == 404
+        assert client.get(f"/api/documents/{by_map[first]}").status_code == 200
+        assert client.get(f"/api/jobs/{job['id']}").json()["map_ids"] == [second]
+        endpoint = f"/api/presentations/{by_map[second]}"
+        assert client.delete(endpoint).status_code == 409
+        assert client.delete(endpoint, params={"map_ids": first}).status_code == 409
+        assert client.get(f"/api/maps/{second}").status_code == 200
+        assert client.delete(endpoint, params={"map_ids": second}).status_code == 200
+        assert client.get(f"/api/jobs/{job['id']}").json()["map_ids"] == []
+        assert client.get(f"/api/documents/{by_map[second]}").status_code == 404
+        assert client.get("/api/maps").json() == []
+        assert client.delete(f"/api/presentations/{by_map[first]}").status_code == 200
+        with client.app.state.workspaces.get().store.session() as session:
+            assert not session.query(Document).count()
+            assert not session.query(Source).count()
+            assert not session.query(Revision).count()
+    with TestClient(create_app(config, ScriptedDeepSeek)) as client:
+        assert client.get("/api/presentations").json() == []
+        assert client.get("/api/maps").json() == []
 
 
 def test_backfill_preserves_legacy_source_pages(tmp_path):

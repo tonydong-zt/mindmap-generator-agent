@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ArrowLeft, ArrowRight, ChevronRight, FileText, Folder, FolderOpen, KeyRound, LayoutDashboard,
   LibraryBig, Network, PanelLeftClose, PanelLeftOpen, Plus, Presentation, Search } from 'lucide-react'
 import type { MapSummary } from './model'
+import { DeleteButton } from './DeleteButton'
 
 export type Page = 'generate' | 'presentations' | 'library' | 'workspace'
 type MapGroup = { id: string; title: string; maps: MapSummary[] }
@@ -83,9 +84,10 @@ function dateLabel(value: string) {
   return formatDate.format(new Date(value))
 }
 
-export function Library({ groups, folder, open, openFolder, create }: {
+export function Library({ groups, folder, open, openFolder, create, deleted }: {
   groups: MapGroup[]; folder?: string; open: (id: string) => void
   openFolder: (id?: string) => void; create: () => void
+  deleted: (ids: string[]) => void
 }) {
   const [query, setQuery] = useState('')
   const selected = groups.find(group => group.id === folder)
@@ -96,12 +98,15 @@ export function Library({ groups, folder, open, openFolder, create }: {
   const visibleGroups = groups.filter(group => group.title.toLowerCase().includes(phrase) || group.maps.some(matches))
 
   function mapRow(map: MapSummary) {
-    return <button className="library-row" key={map.id} onClick={() => open(map.id)}>
-      <span className="library-icon"><FileText size={20} /></span>
-      <span className="row-text"><strong>{map.title}</strong>
-        <small>{map.source_names.join('、') || '思维导图'}</small></span>
-      <time dateTime={map.created_at}>{dateLabel(map.created_at)}</time><ArrowRight size={16} />
-    </button>
+    return <div className="library-entry" key={map.id}>
+      <button className="library-row" onClick={() => open(map.id)}>
+        <span className="library-icon"><FileText size={20} /></span>
+        <span className="row-text"><strong>{map.title}</strong>
+          <small>{map.source_names.join('、') || '思维导图'}</small></span>
+        <time dateTime={map.created_at}>{dateLabel(map.created_at)}</time><ArrowRight size={16} />
+      </button>
+      <DeleteButton map={map} deleted={deleted} />
+    </div>
   }
 
   return <section className="library-page page-panel" aria-label="导图库内容">

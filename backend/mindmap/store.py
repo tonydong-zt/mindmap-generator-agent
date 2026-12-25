@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import JSON, ForeignKey, Integer, String, Text, URL, create_engine, event, update
+from sqlalchemy import JSON, ForeignKey, Integer, String, Text, URL, create_engine, delete, event, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -135,6 +135,19 @@ class Usage(Base):
 
 def snapshot(model: Base) -> dict[str, Any]:
     return {column.key: getattr(model, column.key) for column in model.__table__.columns}
+
+
+def remove_maps(session, maps: list[MindMap]) -> None:
+    """Keep the usage ledger and remove obsolete result links from the generating jobs."""
+    ids = {record.id for record in maps}
+    for job_id in {record.job_id for record in maps}:
+        job = session.get(Job, job_id)
+        if job.status in {"queued", "running"}:
+            raise ValueError("生成任务仍在运行，请完成后再删除")
+        job.map_ids = [identifier for identifier in job.map_ids if identifier not in ids]
+    if ids:
+        session.execute(delete(Revision).where(Revision.map_id.in_(ids)))
+        session.execute(delete(MindMap).where(MindMap.id.in_(ids)))
 
 
 class Store:

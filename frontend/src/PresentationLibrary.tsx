@@ -1,9 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, BookOpen, FileText, FileUp, Loader2, Presentation as PresentationIcon, Search, X } from 'lucide-react'
 import { api } from './model'
+import { DeleteButton } from './DeleteButton'
 import { formatName, indexStatus, indexUnit, type Presentation, type PresentationTarget, type SlideHit } from './presentationModel'
 
-export function PresentationLibrary({ open }: { open: (target: PresentationTarget) => void }) {
+function processing(deck: Presentation) {
+  return deck.index_status === 'queued' || deck.index_status === 'indexing' || deck.preview_status === 'rendering'
+}
+
+export function PresentationLibrary({ open, deleted }: {
+  open: (target: PresentationTarget) => void; deleted: (ids: string[]) => void
+}) {
   const [decks, setDecks] = useState<Presentation[]>([])
   const [files, setFiles] = useState<File[]>([])
   const [query, setQuery] = useState('')
@@ -16,7 +23,7 @@ export function PresentationLibrary({ open }: { open: (target: PresentationTarge
   const [uploading, setUploading] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const input = useRef<HTMLInputElement>(null)
-  const pending = decks.some(deck => deck.index_status === 'queued' || deck.index_status === 'indexing')
+  const pending = decks.some(processing)
   const phrase = query.trim()
   const hits = results?.phrase === phrase && results.scope === scope ? results.hits : []
 
@@ -28,7 +35,7 @@ export function PresentationLibrary({ open }: { open: (target: PresentationTarge
         const rows = await api<Presentation[]>('/presentations', { signal: abort.signal })
         if (abort.signal.aborted) return
         setDecks(rows)
-        if (rows.some(deck => deck.index_status === 'queued' || deck.index_status === 'indexing')) {
+        if (rows.some(processing)) {
           timer = window.setTimeout(() => void list(), 1000)
         }
       } catch (reason) {
@@ -126,14 +133,22 @@ export function PresentationLibrary({ open }: { open: (target: PresentationTarge
     </section> : <div className="library-list">
       {loading && <p className="muted">正在读取课件…</p>}
       {!loading && decks.length === 0 && <p className="empty-library">导入课件后自动生成目录和搜索索引。</p>}
-      {decks.map(deck => <button className="library-row" key={deck.id} onClick={() => open({ deckId: deck.id, kind: deck.kind })}>
-        <span className="library-icon">{deck.kind === 'pptx' ? <PresentationIcon size={20} /> : <FileText size={20} />}</span>
-        <span className="row-text"><strong>{deck.name}</strong>
-          <small>{formatName[deck.kind]} · {deck.page_count ? `${deck.page_count} ${indexUnit[deck.kind]} · ` : ''}{indexStatus[deck.index_status]}</small>
-          {deck.index_error && <span className="search-excerpt inline-error">{deck.index_error}</span>}
-        </span>
-        {deck.index_status === 'indexing' ? <Loader2 className="spinner" size={16} /> : <ArrowRight size={16} />}
-      </button>)}
+      {decks.map(deck => <div className="library-entry" key={deck.id}>
+        <button className="library-row" onClick={() => open({ deckId: deck.id, kind: deck.kind })}>
+          <span className="library-icon">{deck.kind === 'pptx' ? <PresentationIcon size={20} /> : <FileText size={20} />}</span>
+          <span className="row-text"><strong>{deck.name}</strong>
+            <small>{formatName[deck.kind]} · {deck.page_count ? `${deck.page_count} ${indexUnit[deck.kind]} · ` : ''}{indexStatus[deck.index_status]}</small>
+            {deck.index_error && <span className="search-excerpt inline-error">{deck.index_error}</span>}
+          </span>
+          {deck.index_status === 'indexing' ? <Loader2 className="spinner" size={16} /> : <ArrowRight size={16} />}
+        </button>
+        <DeleteButton deck={deck} deleted={ids => {
+          setDecks(current => current.filter(item => item.id !== deck.id))
+          if (scope === deck.id) setScope('')
+          setRefresh(count => count + 1)
+          deleted(ids)
+        }} />
+      </div>)}
     </div>}
   </section>
 }

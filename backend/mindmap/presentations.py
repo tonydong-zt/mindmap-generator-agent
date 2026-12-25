@@ -13,13 +13,13 @@ from xml.etree import ElementTree
 import pypdfium2 as pdfium
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.sqlite import insert
 
 from .config import Settings
 from .documents import (PDFIUM_LOCK, DocumentError, check_format, clean, open_docx, open_pdf,
                         open_pptx, pdf_page_segments, slide_segments, word_blocks)
-from .store import Deck, Document, Job, Slide, Source, Store
+from .store import Deck, Document, Job, MindMap, Slide, Source, Store, remove_maps
 
 logger = logging.getLogger("mindmap.presentations")
 SECTION_NS = {"p14": "http://schemas.microsoft.com/office/powerpoint/2010/main"}
@@ -178,6 +178,34 @@ class PresentationLibrary:
 
     def pdf(self, deck: Deck) -> Path:
         return self.original(deck) if deck.kind == "pdf" else self.previews / f"{deck.id}.pdf"
+
+    def remove(self, deck_id: str, confirmed_maps: set[str]) -> bool:
+        # Serialize deletion with preview requests and protect the reference check from concurrent writes.
+        with self._lock, self.store.session.begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            deck = session.get(Deck, deck_id)
+            if deck is None:
+                return False
+            if deck.index_status in {"queued", "indexing"} or deck.preview_status == "rendering":
+                raise ValueError("课件正在处理，请完成后再删除")
+            document = session.get(Document, deck_id)
+            if document and session.get(Job, document.job_id).status in {"queued", "running"}:
+                raise ValueError("课件正在生成导图，请完成后再删除")
+            documents = func.json_each(MindMap.document_ids).table_valued("value", joins_implicitly=True)
+            linked = list(session.scalars(select(MindMap).where(documents.c.value == deck_id)))
+            if {row.id for row in linked} != confirmed_maps:
+                raise ValueError("课件关联的导图有变化，请刷新资料库并确认删除范围")
+            remove_maps(session, linked)
+            session.execute(delete(Slide).where(Slide.deck_id == deck_id))
+            session.execute(delete(Source).where(Source.document_id == deck_id))
+            if document:
+                session.delete(document)
+            session.delete(deck)
+            session.flush()
+            if deck.kind != "pdf":
+                self.pdf(deck).unlink(missing_ok=True)
+            self.original(deck).unlink(missing_ok=True)
+            return True
 
     def enqueue_index(self, deck_id: str) -> None:
         with self._lock:
