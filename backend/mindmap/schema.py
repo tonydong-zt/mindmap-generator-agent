@@ -115,8 +115,22 @@ class Point(Contract):
     sources: list[Identifier] = Field(min_length=1, max_length=16)
 
 
+class Relation(Contract):
+    relation: str = Field(min_length=1, max_length=120)
+    target: str = Field(min_length=1, max_length=120)
+
+
+Concept = Annotated[str, StringConstraints(min_length=1, max_length=120)]
+
+
+class ExtractedPoint(Point):
+    path: list[Concept] = Field(default_factory=list, max_length=8)
+    members: list[Concept] = Field(default_factory=list, max_length=36)
+    links: list[Relation] = Field(default_factory=list, max_length=12)
+
+
 class Extraction(Contract):
-    points: list[Point] = Field(max_length=28)
+    points: list[ExtractedPoint] = Field(max_length=28)
 
 
 class ModelNode(Point):
@@ -127,9 +141,22 @@ class ModelTree(Contract):
     root: ModelNode
 
 
+class GeneratedNode(Contract):
+    title: Concept
+    body: str = Field(default="", max_length=3000)
+    latex: str = Field(default="", max_length=500)
+    point_ids: list[Identifier] = Field(min_length=1, max_length=160)
+    children: list["GeneratedNode"] = Field(default_factory=list, max_length=36)
+
+
+class GeneratedTree(Contract):
+    root: GeneratedNode
+
+
 class CheckIssue(Contract):
     node_id: Identifier
-    kind: Literal["missing", "duplicate", "unsupported", "hierarchy"]
+    kind: Literal["missing", "duplicate", "unsupported", "hierarchy", "relation", "insufficient_evidence"]
+    point_ids: list[Identifier] = Field(default_factory=list, max_length=160)
     message: str = Field(min_length=1, max_length=240)
     sources: list[Identifier] = Field(default_factory=list, max_length=12)
 
@@ -140,7 +167,7 @@ class Review(Contract):
 
 class Patch(Contract):
     branch: int = Field(ge=1, le=12)
-    replacement: ModelNode | None
+    replacement: GeneratedNode | None
 
 
 class Repairs(Contract):

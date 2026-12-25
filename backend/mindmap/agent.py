@@ -6,13 +6,13 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from . import documents, prompts
+from . import documents, knowledge, prompts
 from .config import Settings
 from .deepseek import DeepSeek, ModelError, ModelOutputError
 from .documents import Fragment
 from .schema import (
-    DETAIL_LIMITS, CheckIssue, Extraction, MapContent, ModelNode, ModelTree, Node,
-    Point, Preferences, Repairs, Review, TreeSizeError, validate_tree, walk,
+    DETAIL_LIMITS, CheckIssue, ExtractedPoint, Extraction, GeneratedTree, MapContent, ModelNode, ModelTree, Node,
+    Preferences, Repairs, Review, TreeSizeError, validate_tree, walk,
 )
 from .store import Document, MindMap, Revision, Source, Store, uid
 
@@ -32,9 +32,11 @@ class State(TypedDict, total=False):
     options: Preferences
     groups: list[tuple[str, list[Fragment]]]
     warnings: list[str]
-    work: list[tuple[str, str, list[Fragment]]]
-    points: list[Point]
+    work: list[tuple[str, str, list[Fragment], Fragment | None]]
+    points: list[ExtractedPoint]
     root: Node
+    mapping: dict[str, list[str]]
+    indexed: dict[str, ExtractedPoint]
     issues: list[CheckIssue]
     rounds: int
     recoveries: int
@@ -73,11 +75,29 @@ def draft_from_points(state: State) -> tuple[Node, int]:
     """Build a bounded tree from validated extraction results without another model call."""
     points = state["points"]
     options = state["options"]
-    _, limit = DETAIL_LIMITS[options.detail]
+    depth, limit = DETAIL_LIMITS[options.detail]
     english = options.language == "en"
     title = "、".join(name.rsplit(".", 1)[0] for name, _ in state["groups"])[:120]
     root = Node(id=uid()[:16], title=title or ("Course notes" if english else "课件笔记"),
                 sources=points[0].sources)
+    if any(getattr(point, "path", []) for point in points):
+        parents = {}
+        included = 0
+        for point in points:
+            document = point.sources[0].rsplit("-", 1)[0]
+            path = tuple(point.path)
+            parent = parents.get((document, path), root)
+            if included >= limit - 1 or len(path) + 2 > depth or len(parent.children) >= 36:
+                continue
+            if path and parent is root:
+                continue
+            node = Node(id=uid()[:16], title=point.title, body=point.body, latex=point.latex,
+                        sources=point.sources)
+            parent.children.append(node)
+            parents[document, (*path, point.title)] = node
+            included += 1
+        if included:
+            return root, included
     remaining = limit - 1
     included = 0
     while included < len(points) and remaining:
@@ -90,7 +110,8 @@ def draft_from_points(state: State) -> tuple[Node, int]:
             root.children.append(parent)
             remaining -= 1
         batch = points[included:included + min(remaining, 36)]
-        parent.children.extend(Node(id=uid()[:16], **point.model_dump()) for point in batch)
+        parent.children.extend(Node(id=uid()[:16], title=point.title, body=point.body,
+                                    latex=point.latex, sources=point.sources) for point in batch)
         included += len(batch)
         remaining -= len(batch)
     return root, included
@@ -98,6 +119,12 @@ def draft_from_points(state: State) -> tuple[Node, int]:
 
 def node_payload(node: Node) -> dict:
     return node.model_dump(exclude_defaults=True)
+
+
+def walk_payload(node: dict):
+    yield node
+    for child in node.get("children", []):
+        yield from walk_payload(child)
 
 
 def check_sources(ids: set[str], allowed) -> None:
@@ -166,22 +193,31 @@ class Agent:
             progress("plan")
             work = []
             for filename, fragments in state["groups"]:
+                previous = None
                 for group in documents.chunks(fragments):
                     locations = list(dict.fromkeys(item.locator for item in group))
-                    work.append((filename, " → ".join(locations[:8]), group))
+                    work.append((filename, " → ".join(locations[:8]), group, previous))
+                    previous = group[-1]
             return {"work": work}
 
         def extract(state: State):
-            points: list[Point] = []
+            points: list[ExtractedPoint] = []
             recoveries = state["recoveries"]
             omitted: list[str] = []
-            for index, (filename, scope, batch) in enumerate(state["work"], 1):
+            for index, (filename, scope, batch, previous) in enumerate(state["work"], 1):
                 progress("extract", step=index, steps=len(state["work"]))
                 config = state["options"]
-                allowed = {item.id for item in batch}
+                current = {item.id for item in batch}
+                allowed = current.copy()
+                context = None
+                if previous:
+                    context = {**previous.evidence(), "text": previous.text[-300:]}
+                    allowed.add(previous.id)
 
-                def accept(output: Extraction) -> list[Point]:
+                def accept(output: Extraction) -> list[ExtractedPoint]:
                     check_sources({source for point in output.points for source in point.sources}, allowed)
+                    if any(not current.intersection(point.sources) for point in output.points):
+                        raise ModelOutputError("知识点仅引用了上一分块", feedback="Cite at least one current evidence ID per point.")
                     return output.points
 
                 try:
@@ -189,7 +225,7 @@ class Agent:
                         state, "extract", prompts.EXTRACT,
                         {"language": config.language, "detail": config.detail, "file": filename,
                          "section": scope, "focus": state.get("focus", ""),
-                         "evidence": [item.evidence() for item in batch]},
+                         "context": context, "evidence": [item.evidence() for item in batch]},
                         Extraction, OUTPUT_TOKENS["extract"], accept, recoveries,
                         step=index, steps=len(state["work"]),
                     )
@@ -197,6 +233,8 @@ class Agent:
                     recoveries += int(isinstance(error, CorrectionFailed))
                     omitted.append(f"{filename} 第 {index}/{len(state['work'])} 个分块（{scope}）：{error}")
                     continue
+                if not batch_points:
+                    omitted.append(f"{filename} 第 {index}/{len(state['work'])} 个分块（{scope}）未提取到知识点")
                 points.extend(batch_points)
             if not points:
                 if omitted:
@@ -207,16 +245,8 @@ class Agent:
 
         def integrate(state: State):
             progress("integrate")
-            unique: dict[tuple[str, str], Point] = {}
-            for point in state["points"]:
-                key = (comparable(point.title), comparable(point.body))
-                original = unique.get(key)
-                if original:
-                    ids = list(dict.fromkeys(original.sources + point.sources))
-                    unique[key] = original.model_copy(update={"sources": ids[:16]})
-                else:
-                    unique[key] = point
-            return {"points": list(unique.values())}
+            indexed = knowledge.integrate(state["points"])
+            return {"indexed": indexed, "points": list(indexed.values())}
 
         def build(state: State):
             progress("build")
@@ -224,8 +254,11 @@ class Agent:
             depth, count = DETAIL_LIMITS[config.detail]
             allowed = set(all_sources(state))
 
-            def accept(result: ModelTree) -> Node:
-                root = convert(result.root)
+            mapping = {}
+
+            def accept(result: GeneratedTree) -> Node:
+                mapping.clear()
+                root = knowledge.materialize(result.root, state["indexed"], mapping)
                 check_sources(references(root), allowed)
                 validate_tree(root, allowed, config.detail)
                 return root
@@ -235,30 +268,41 @@ class Agent:
                     state, "build", prompts.BUILD,
                     {"language": config.language, "detail": config.detail, "max_depth": depth,
                      "max_nodes": count, "files": [name for name, _ in state["groups"]], "focus": state.get("focus", ""),
-                     "points": [point.model_dump(exclude_defaults=True) for point in state["points"]]},
-                    ModelTree, BUILD_TOKENS[config.detail], accept, state["recoveries"],
+                     "points": knowledge.payload(state["indexed"])},
+                    GeneratedTree, BUILD_TOKENS[config.detail], accept, state["recoveries"],
                 )
-            except (ModelOutputError, TreeSizeError) as error:
+            except (ModelError, TreeSizeError) as error:
                 root, included = draft_from_points(state)
                 total = len(state["points"])
-                warning = (f"建树未完成，已按提取顺序保存可编辑草稿（{included}/{total} 个知识点），"
+                warning = (f"建树未完成，已保存可编辑草稿（{included}/{total} 个知识点），"
                            f"请核对层级和内容。原因：{error}")
                 if included < total:
                     warning += " 其余知识点受当前节点上限限制，未纳入草稿。"
                 return {"root": root, "draft_only": True, "warnings": [*state["warnings"], warning]}
-            return {"root": root, "recoveries": recoveries}
+            return {"root": root, "mapping": mapping, "recoveries": recoveries}
 
         def review(state: State):
             progress("review")
             sources = all_sources(state)
             root = state["root"]
             used = references(root)
-            omitted = [source for point in state["points"] for source in point.sources if source not in used]
+            omitted = list(dict.fromkeys(source for point in state["points"] for source in point.sources
+                                         if source not in used))
             requested = used | set(omitted[:80])
+            evidence = evidence_for(sources, requested)
+            supplied = {item["id"] for item in evidence}
+            truncated = [item["id"] for item in evidence if len(item["text"]) < len(sources[item["id"]].text)]
+            findings = knowledge.coverage(root, state["indexed"], state["mapping"])
+            missing = [item["point_id"] for item in findings if item["problem"] == "missing"]
+            draft = node_payload(root)
+            for node in walk_payload(draft):
+                node["point_ids"] = state["mapping"][node["id"]]
             node_ids = {node.id for node, _ in walk(root)}
 
             def accept(result: Review) -> list[CheckIssue]:
-                check_sources({source for issue in result.issues for source in issue.sources}, sources)
+                check_sources({source for issue in result.issues for source in issue.sources}, supplied)
+                if any(not set(issue.point_ids) <= state["indexed"].keys() for issue in result.issues):
+                    raise ModelOutputError("质量检查返回了未知知识点", feedback="Use only supplied point IDs.")
                 if any(issue.node_id not in node_ids for issue in result.issues):
                     raise ModelOutputError("质量检查返回了不存在的节点",
                                            feedback="Use only node IDs found in the supplied draft.")
@@ -268,47 +312,73 @@ class Agent:
                 issues, recoveries = ask(
                     state, "review", prompts.REVIEW,
                     {"language": state["options"].language, "detail": state["options"].detail,
-                     "draft": node_payload(root), "evidence": evidence_for(sources, requested),
-                     "coverage": [point.model_dump(exclude={"body", "latex"}) for point in state["points"]]},
+                     "draft": draft, "evidence": evidence, "coverage": findings,
+                     "points": knowledge.payload(state["indexed"]),
+                     "unavailable_sources": sorted((used | set(omitted)) - supplied),
+                     "truncated_sources": truncated},
                     Review, OUTPUT_TOKENS["review"], accept, state["recoveries"],
                 )
-            except ModelOutputError as error:
+            except ModelError as error:
                 return {"repair_stopped": True,
                         "warnings": [*state["warnings"], f"质量检查未完成，已保存可编辑草稿：{error}"]}
+            reported = {key for issue in issues for key in issue.point_ids}
+            unreported = [key for key in missing if key not in reported]
+            if unreported:
+                titles = "、".join(state["indexed"][key].title for key in unreported[:5])
+                issues.append(CheckIssue(node_id=root.id, kind="missing", point_ids=unreported[:160],
+                                         message=f"未映射的知识点（{len(unreported)} 个）：{titles}"[:240]))
+            if used - supplied or truncated:
+                issues.append(CheckIssue(node_id=root.id, kind="insufficient_evidence",
+                                         message=f"复核未收到 {len(used - supplied)} 条引用，另有 {len(truncated)} 条仅提供摘录。"))
             return {"issues": issues, "recoveries": recoveries}
 
         def repair(state: State):
             progress("repair", step=state["rounds"] + 1, steps=2)
             sources = all_sources(state)
             root = state["root"]
-            targets = {issue.node_id for issue in state["issues"]}
+            actionable = [issue for issue in state["issues"] if issue.kind != "insufficient_evidence"]
+            targets = {issue.node_id for issue in actionable}
+            mapping = state["mapping"].copy()
+            indexed = state["indexed"]
+            total = sum(1 for _ in walk(root))
+            depth, count = DETAIL_LIMITS[state["options"].detail]
             branches = []
             contexts = {}
             covered: set[str] = set()
-            for node, _ in walk(root):
+            for node, level in walk(root):
                 if node.id not in targets or node.id in covered or len(branches) >= 12:
                     continue
                 descendants = {child.id for child, _ in walk(node)}
                 covered |= descendants
-                issues = [issue for issue in state["issues"] if issue.node_id in descendants]
+                issues = [issue for issue in actionable if issue.node_id in descendants]
+                ids = list(dict.fromkeys(key for child, _ in walk(node) for key in mapping[child.id]))
+                ids.extend(key for issue in issues for key in issue.point_ids)
+                ids = list(dict.fromkeys(ids))
                 wanted = references(node) | {source for issue in issues for source in issue.sources}
+                wanted.update(source for key in ids for source in indexed[key].sources)
                 evidence = evidence_for(sources, wanted)
                 number = len(branches) + 1
-                contexts[number] = (node, {item["id"] for item in evidence})
+                supplied = {item["id"] for item in evidence}
+                contexts[number] = (node, {key: indexed[key] for key in ids}, supplied)
                 branch_titles = {child.id: child.title for child, _ in walk(node)}
                 problems = [{**issue.model_dump(exclude={"node_id"}), "topic": branch_titles[issue.node_id]}
                             for issue in issues]
-                branches.append({"number": number, "tree": node_payload(node), "issues": problems,
+                tree = node_payload(node)
+                for item in walk_payload(tree):
+                    item["point_ids"] = mapping[item["id"]]
+                branches.append({"number": number, "tree": tree, "issues": problems,
+                                 "points": knowledge.payload(indexed, ids),
+                                 "max_depth": depth - level + 1, "max_nodes": count - total + len(descendants),
                                  "is_root": node.id == root.id, "evidence": evidence})
-            depth, count = DETAIL_LIMITS[state["options"].detail]
 
             def accept(result: Repairs) -> Node:
+                mapping.update(state["mapping"])
                 patches: dict[str, Node | None] = {}
                 for patch in result.patches:
                     if patch.branch not in contexts:
                         raise ModelOutputError("局部修正返回了超出范围的分支",
                                                feedback="Use only branch numbers listed in the request.")
-                    existing, allowed = contexts[patch.branch]
+                    existing, branch_points, allowed = contexts[patch.branch]
                     if existing.id in patches:
                         raise ModelOutputError("局部修正重复修改同一分支",
                                                feedback="Return at most one patch per branch number.")
@@ -318,12 +388,18 @@ class Agent:
                                                    feedback="The root branch requires a non-null replacement.")
                         patches[existing.id] = None
                     else:
-                        updated = convert(patch.replacement, existing)
+                        updated = knowledge.materialize(patch.replacement, branch_points, mapping, existing)
                         check_sources(references(updated), allowed)
                         patches[existing.id] = updated
                 updated_root = replace(root, patches)
                 assert updated_root is not None
                 validate_tree(updated_root, set(sources), state["options"].detail)
+                previous = {key for node, _ in walk(root) for key in state["mapping"][node.id]}
+                current = {key for node, _ in walk(updated_root) for key in mapping[node.id]}
+                removable = {key for issue in actionable if issue.kind in {"duplicate", "unsupported"}
+                             for key in issue.point_ids}
+                if previous - current - removable:
+                    raise ModelOutputError("修正遗漏已有知识点", feedback="Preserve all unaffected point IDs.")
                 return updated_root
 
             try:
@@ -334,10 +410,12 @@ class Agent:
                     Repairs, OUTPUT_TOKENS["repair"], accept, state["recoveries"],
                     step=state["rounds"] + 1, steps=2,
                 )
-            except (ModelOutputError, TreeSizeError) as error:
+            except (ModelError, TreeSizeError) as error:
                 return {"repair_stopped": True,
                         "warnings": [*state["warnings"], f"局部修正未完成，已保存可编辑草稿：{error}"]}
-            return {"root": updated_root, "rounds": state["rounds"] + 1, "recoveries": recoveries}
+            mapping = {node.id: mapping[node.id] for node, _ in walk(updated_root)}
+            return {"root": updated_root, "mapping": mapping, "rounds": state["rounds"] + 1,
+                    "issues": [], "recoveries": recoveries}
 
         def save(state: State):
             progress("save")
@@ -364,7 +442,8 @@ class Agent:
         graph.add_conditional_edges("build", lambda state: "save" if state.get("draft_only") else "review",
                                     {"save": "save", "review": "review"})
         graph.add_conditional_edges("review", lambda state: "repair" if (
-            state["issues"] and state["rounds"] < 2 and not state.get("repair_stopped")
+            any(issue.kind != "insufficient_evidence" for issue in state["issues"])
+            and state["rounds"] < 2 and not state.get("repair_stopped")
         ) else "save",
                                     {"repair": "repair", "save": "save"})
         graph.add_conditional_edges("repair", lambda state: "save" if state.get("repair_stopped") else "review",

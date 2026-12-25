@@ -6,12 +6,12 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.mindmap import documents
+from backend.mindmap import documents, knowledge
 from backend.mindmap.agent import draft_from_points
 from backend.mindmap.app import create_app
 from backend.mindmap.config import Settings
 from backend.mindmap.deepseek import DeepSeek, ModelError, ModelOutputError
-from backend.mindmap.schema import Extraction, Point, Preferences, validate_tree, walk
+from backend.mindmap.schema import ExtractedPoint, Extraction, GeneratedNode, Point, Preferences, validate_tree, walk
 from backend.mindmap.store import Job, Store
 from .fixtures import make_fixtures
 
@@ -29,7 +29,7 @@ class ScriptedDeepSeek:
             value = {"points": [{"title": "Evaporation", "body": "Heat turns liquid water into vapor.",
                                  "sources": ["invalid" if self.invalid_reference else data["evidence"][0]["id"]]}]}
         elif stage == "build":
-            point = data["points"][0]
+            point = {"title": "Evaporation", "point_ids": [data["points"][0]["id"]]}
             value = {"root": {**point, "children": [{**point, "title": "Solar energy"}]}}
         elif stage == "review":
             draft = data["draft"]
@@ -39,7 +39,7 @@ class ScriptedDeepSeek:
             branch = data["branches"][0]
             value = {"patches": [{"branch": branch["number"], "replacement": {
                 "title": "Solar energy", "body": "Solar energy heats the water.",
-                "sources": branch["tree"]["sources"],
+                "point_ids": branch["tree"]["point_ids"],
             }}]}
         else:
             branch = data["branch"]
@@ -67,6 +67,56 @@ def post_job(client, *paths: Path, mode="independent", detail="standard"):
                            data={"mode": mode, "detail": detail})
     assert response.status_code == 202, response.text
     return get_job(client, response.json()["id"])
+
+
+def test_classification_and_formula_identity():
+    points = knowledge.integrate([
+        ExtractedPoint(title="Methods", members=["A", "B"], sources=["d-1"]),
+        ExtractedPoint(title="A", path=["Methods"], body="Rule", latex="x+y", sources=["d-2"]),
+        ExtractedPoint(title="A", path=["Methods"], body="Rule", latex="x-y", sources=["d-3"]),
+        ExtractedPoint(title="B", path=["Methods"], sources=["other-1"]),
+    ])
+    assert [p.title for p in points.values()] == ["Methods", "A", "A", "B", "Methods", "B"]
+    assert points["p2"].sources == ["d-2", "d-1"]
+    assert points["p3"].latex == "x-y"
+    assert points["p4"].sources == ["d-1"]
+    assert points["p6"].sources == ["other-1"]
+    with pytest.raises(ModelOutputError):
+        knowledge.materialize(GeneratedNode(title="Invalid", point_ids=["p99"]), points, {})
+
+
+def test_missing_member_repaired_without_changing_saved_contract(tmp_path, fixtures):
+    class MissingMember(ScriptedDeepSeek):
+        def request(self, job_id, stage, prompt, data, contract, max_tokens):
+            self.stages.append(stage)
+            if stage == "extract":
+                value = {"points": [{"title": "Methods", "members": ["A", "B"],
+                                     "sources": [data["evidence"][0]["id"]]}]}
+            elif stage == "build":
+                value = {"root": {"title": "Methods", "point_ids": ["p1"],
+                                  "children": [{"title": "A", "point_ids": ["p2"]}]}}
+            elif stage == "review":
+                value = {"issues": []}
+            else:
+                branch = data["branches"][0]
+                assert [point["id"] for point in branch["points"]] == ["p1", "p2", "p3"]
+                value = {"patches": [{"branch": 1, "replacement": {
+                    "title": "Methods", "point_ids": ["p1"],
+                    "children": [{"title": "A", "point_ids": ["p2"]}, {"title": "B", "point_ids": ["p3"]}],
+                }}]}
+            return contract.model_validate(value)
+
+    app = create_app(Settings(mindmap_data_dir=tmp_path / "data"), MissingMember)
+    with TestClient(app) as client:
+        job = post_job(client, fixtures["text"])
+        assert job["status"] == "completed", job
+        record = client.get("/api/maps/" + job["map_ids"][0]).json()
+        root = record["content"]["root"]
+        assert [child["title"] for child in root["children"]] == ["A", "B"]
+        assert all(child["sources"] == root["sources"] for child in root["children"])
+        assert "point_ids" not in str(root)
+        assert not record["warnings"]
+        assert app.state.workspaces.get().model.stages == ["extract", "build", "review", "repair", "review"]
 
 
 def test_documents_and_ocr_fallback(fixtures, monkeypatch):
@@ -161,7 +211,7 @@ def test_react_retries_only_the_failed_step(tmp_path, fixtures, monkeypatch, sta
                 item[0] == stage for item in requests
             ) == (2 if stage == "extract" else 1):
                 if current == "build":
-                    node = data["points"][0]
+                    node = {"title": "Evaporation", "point_ids": [data["points"][0]["id"]]}
                     root = node
                     for _ in range(5):
                         root = {**node, "children": [root]}
