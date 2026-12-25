@@ -284,6 +284,12 @@ textarea { resize: vertical; line-height: 1.5; min-height: 62px; }
 }
 .topic.depth-0 { border-radius: 17px; font-size: 18px; box-shadow: 0 5px 12px #22413727; }
 .topic.depth-1 { font-size: 14px; }
+.topic-group:not(.depth-0) {
+  background: color-mix(in srgb, var(--node-fill) 48%, white);
+  border-color: var(--node-ink); border-radius: 6px; font-weight: 800; padding-block: 2px;
+}
+.group-children { display: grid; gap: 5px; font-size: 13px; }
+.group-children span { padding-left: 10px; border-left: 2px solid var(--line); overflow-wrap: anywhere; }
 .topic-selected { outline: 2px solid var(--node-ink); outline-offset: 3px; }
 .topic-match { outline: 2px solid #a25e2a; outline-offset: 3px; }
 .topic-title { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

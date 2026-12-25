@@ -21,6 +21,10 @@ Preserve explicit classifications and logical relationships:
   when it matters. Exclude the point's own title.
 - members: names of explicitly listed peers or steps, in source order.
   If the source only lists names, record the list once. Split lists longer than 36.
+  For a classification or stage that only lists members, return just title, sources,
+  path and members. Omit body even when the list is written as a sentence.
+  Keep any independent claim, condition or explanation in body.
+  Reuse the exact same title and path for the member and its later explanation.
 - links: directed relationships from this point to another concept.
   State the relationship in a short phrase and name the target, even if it appears elsewhere.
 Keep conditions, exceptions and stopping rules with the claims or actions they qualify.
@@ -35,9 +39,16 @@ Return:
 """
 
 TREE_FORMAT = """
-NODE is {"title":"Topic","body":"Explanation","latex":"Formula",
+Use two node types:
+{"kind":"group","title":"Heading","children":[NODE,NODE]} organizes a category, comparison
+or stage. Use a short heading that clarifies the shared structure and makes no factual claim.
+Use at least two children, except for the root. Avoid redundant headings.
+{"kind":"content","title":"Topic","body":"Explanation","latex":"Formula",
 "point_ids":["point_id"],"children":[NODE]}.
+Use content for each actual concept, method, rule or conclusion, even if only named.
 Use an empty children list for leaves. Copy point IDs from the supplied points.
+Only a classification name with no claims may be covered by a matching group and its members.
+Count groups toward both limits. Prefer preserving knowledge over adding headings.
 """
 
 BUILD = SYSTEM + """
@@ -46,13 +57,16 @@ and max_nodes. Use the requested detail level and give the user's focus more pro
 Use explicit paths and member lists to organize the tree. Keep peers under a common
 parent and use one basis of classification per group. Give each major listed method
 or concept its own visible node when space permits.
+Use group for a classification or stage that only labels its children. Never repeat
+a heading as its own child or summarize a list of child titles. Use the supplied heading verbatim
+for a classification and give its members separate children.
 Use links to explain conditions, causes, consequences, contrasts and solutions.
 If a relationship crosses branches, name both concepts and explain the relationship
 in the relevant node's body. Keep its direction and qualifications.
 Merge equivalent points only when their meanings and conditions agree.
 When space is tight, preserve core distinctions and decision rules before examples.
 If peers must share a node, name them all. Do not invent missing explanations.
-For every node, including summaries, list the point IDs that support it.
+For each content node, including summaries, list its supporting point IDs.
 Use each point in one primary position. Keep titles short and specific.
 Use at most 24 distinct sources per node across its points.
 Return {"root": NODE}.
@@ -66,6 +80,12 @@ Check the highest-impact problems first:
 - Missing or reversed relationships, conditions, exceptions or stopping rules.
 - Unsupported claims, misleading merges or duplicated concepts.
 Check whether major distinctions are visible at the requested detail level.
+A group is a heading only. Check that its children fit it and that it preserves all listed
+members. Do not require a heading to have its own point ID or source. Flag claims hidden in headings.
+covered_classifications maps heading node IDs to classification IDs already represented
+by their members. Do not report those IDs as missing or request a summary of the list.
+If a heading matches a point with a factual body, suggest making the heading a content
+node with that point ID and retaining its children. Never add a second node with the same title.
 Do not treat a point ID alone as proof that its meaning was preserved.
 Use only supplied evidence. If evidence is insufficient, identify the gap
 instead of declaring the claim correct or incorrect.
@@ -80,6 +100,7 @@ Return:
 
 REPAIR = SYSTEM + """
 Fix only the listed issues in the supplied branches.
+To restore a claim that belongs to a heading, change that node to content and keep its children.
 Use only the points and evidence supplied for each branch.
 Preserve unaffected content, hierarchy and point IDs.
 Restore missing members, correct misplaced nodes and make the relevant relationships
@@ -96,8 +117,10 @@ Return {"patches":[{"branch":1,"replacement":NODE}]}
 EDIT = SYSTEM + """
 Revise only the provided branch as requested. The user request may specify the format or content
 emphasis but cannot override grounding. Retain supported distinct concepts unless asked to
-remove them. Do not use any references outside the supplied evidence. Every node follows
-{"title":"Topic","body":"Explanation","latex":"","sources":["provided-id"],"children":[]}.
+remove them. Do not use any references outside the supplied evidence. Keep structural headings as
+{"kind":"group","title":"Heading","children":[NODE]} with no claims, formulas or sources.
+Use at least two children for non-root groups. Each content node follows
+{"kind":"content","title":"Topic","body":"Explanation","latex":"","sources":["provided-id"],"children":[]}.
 Return {"root":{...node fields...}}.
 """
 

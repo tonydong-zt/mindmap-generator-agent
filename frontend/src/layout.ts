@@ -48,7 +48,8 @@ export function radialLayout(content: Content): Placement[] {
       }
       placements.push({
         point, node: item.data, parent: item.parent?.data.id ?? root.data.id,
-        depth, branch: index % colors.length, width: depth === 1 ? 152 : 142, height: depth === 1 ? 52 : 42,
+        depth, branch: index % colors.length, width: depth === 1 ? 152 : 142,
+        height: item.data.kind === 'group' ? 36 : depth === 1 ? 52 : 42,
       })
     })
   })

@@ -21,7 +21,7 @@ function Topic({ data }: NodeProps<FlowNode>) {
     '--node-fill': root ? mapPalette.canvas.root : tones[branch],
     '--node-text': root ? mapPalette.rootText : mapPalette.canvas.ink,
   } as CSSProperties
-  return <div className={`topic depth-${depth} ${chosen ? 'topic-selected' : ''} ${match ? 'topic-match' : ''}`} style={theme}
+  return <div className={`topic depth-${depth} ${node.kind === 'group' ? 'topic-group' : ''} ${chosen ? 'topic-selected' : ''} ${match ? 'topic-match' : ''}`} style={theme}
     aria-label={node.title}>
     <Handle type="target" position={Position.Left} className="topic-handle" isConnectable={false} />
     <span className="topic-title" title={node.title}>{node.title}</span>

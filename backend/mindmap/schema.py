@@ -24,13 +24,28 @@ class Preferences(Contract):
     mode: Mode = "independent"
 
 
-class Node(Contract):
-    id: Identifier
+class NodeFields(Contract):
+    kind: Literal["content", "group"] = "content"
     title: str = Field(min_length=1, max_length=120)
     body: str = Field(default="", max_length=3000)
     latex: str = Field(default="", max_length=500)
+
+    def check_fields(self, refs: list[str], *, required: bool = True) -> Self:
+        if self.kind == "group" and (self.body or self.latex or refs):
+            raise ValueError("结构节点只能包含标题和子节点")
+        if self.kind == "content" and required and not refs:
+            raise ValueError("知识节点必须关联来源或知识点 ID")
+        return self
+
+
+class Node(NodeFields):
+    id: Identifier
     sources: list[Identifier] = Field(default_factory=list, max_length=24)
     children: list["Node"] = Field(default_factory=list, max_length=36)
+
+    @model_validator(mode="after")
+    def check_node(self) -> Self:
+        return self.check_fields(self.sources, required=False)
 
 
 def walk(root: Node, depth: int = 1) -> Iterator[tuple[Node, int]]:
@@ -51,6 +66,8 @@ def validate_tree(root: Node, allowed: set[str], detail: Detail = "detailed") ->
         deepest = max(deepest, depth)
         if node.id in seen:
             raise ValueError("发现重复的节点 ID")
+        if node.kind == "group" and not node.children:
+            raise ValueError("结构节点至少需要一个子节点")
         if not set(node.sources) <= allowed:
             raise ValueError("发现不属于该导图的课件引用")
         seen.add(node.id)
@@ -133,20 +150,26 @@ class Extraction(Contract):
     points: list[ExtractedPoint] = Field(max_length=28)
 
 
-class ModelNode(Point):
+class ModelNode(NodeFields):
+    sources: list[Identifier] = Field(default_factory=list, max_length=16)
     children: list["ModelNode"] = Field(default_factory=list, max_length=36)
+
+    @model_validator(mode="after")
+    def check_node(self) -> Self:
+        return self.check_fields(self.sources)
 
 
 class ModelTree(Contract):
     root: ModelNode
 
 
-class GeneratedNode(Contract):
-    title: Concept
-    body: str = Field(default="", max_length=3000)
-    latex: str = Field(default="", max_length=500)
-    point_ids: list[Identifier] = Field(min_length=1, max_length=160)
+class GeneratedNode(NodeFields):
+    point_ids: list[Identifier] = Field(default_factory=list, max_length=160)
     children: list["GeneratedNode"] = Field(default_factory=list, max_length=36)
+
+    @model_validator(mode="after")
+    def check_node(self) -> Self:
+        return self.check_fields(self.point_ids)
 
 
 class GeneratedTree(Contract):

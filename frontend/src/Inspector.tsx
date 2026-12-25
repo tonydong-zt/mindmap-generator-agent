@@ -117,11 +117,14 @@ function InspectorContent(props: Props) {
   const [confirmRestore, setConfirmRestore] = useState<number>()
   const [openSource, setOpenSource] = useState('')
   const rootNode = root.id === selected.id
-  const sources = selected.sources.flatMap(id => {
+  const group = selected.kind === 'group'
+  const children = flatten(selected)
+  const refs = group ? [...new Set(children.flatMap(node => node.sources))] : selected.sources
+  const sources = refs.flatMap(id => {
     const source = sourceIndex.get(id)
     return source ? [source] : []
   })
-  const descendants = new Set(flatten(selected).map(node => node.id))
+  const descendants = new Set(children.map(node => node.id))
   const parentOptions = saved && !rootNode ? flatten(root).filter(node => !descendants.has(node.id)) : []
 
   return <>
@@ -145,7 +148,7 @@ function InspectorContent(props: Props) {
           </div>}
         </div>)}
       </section> : <>
-        <header className="node-detail-head"><span><GitBranch size={14} />{rootNode ? '中心主题' : '知识节点'}</span>
+        <header className="node-detail-head"><span><GitBranch size={14} />{group ? '结构节点' : rootNode ? '中心主题' : '知识节点'}</span>
           <h2>{selected.title}</h2></header>
         {saved ? <div className="node-fields">
           <label>标题<input key={selected.id + 'title'} defaultValue={selected.title} maxLength={120}
@@ -154,11 +157,20 @@ function InspectorContent(props: Props) {
               if (title && title !== selected.title) props.edit({ ...selected, title })
               if (!title) event.target.value = selected.title
             }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /></label>
-          <label>说明<textarea value={selected.body} maxLength={3000} rows={4}
-            onChange={event => props.edit({ ...selected, body: event.target.value })} /></label>
-          <label>LaTeX 公式<input value={selected.latex} maxLength={500} spellCheck={false} placeholder="输入公式"
-            onChange={event => props.edit({ ...selected, latex: event.target.value })} /></label>
-          <Formula latex={selected.latex} />
+          {group ? <>
+            <div className="group-children">
+              {selected.children.map(child => <span key={child.id}>{child.title}</span>)}
+            </div>
+            <button className="secondary" onClick={() => props.edit({ ...selected, kind: 'content' })}>转换为知识节点</button>
+          </> : <>
+            <label>说明<textarea value={selected.body} maxLength={3000} rows={4}
+              onChange={event => props.edit({ ...selected, body: event.target.value })} /></label>
+            <label>LaTeX 公式<input value={selected.latex} maxLength={500} spellCheck={false} placeholder="输入公式"
+              onChange={event => props.edit({ ...selected, latex: event.target.value })} /></label>
+            <Formula latex={selected.latex} />
+            {!selected.body && !selected.latex && !selected.sources.length && selected.children.length >= (rootNode ? 1 : 2) &&
+              <button className="secondary" onClick={() => props.edit({ ...selected, kind: 'group' })}>转换为结构节点</button>}
+          </>}
           <div className="node-tools">
             <button className="secondary" onClick={props.add}><Plus size={15} />添加子节点</button>
             {!rootNode && <button className="quiet-icon" title="删除分支" aria-label="删除分支" onClick={() => setConfirmRemove(true)}><Trash2 size={16} /></button>}
@@ -172,7 +184,7 @@ function InspectorContent(props: Props) {
             <button className="secondary" disabled={!moveTo} onClick={() => { props.move(moveTo); setMoveTo('') }}>移动</button></div>}
         </div> : <p className="node-description">{selected.body || '点击其他分支探索示例导图。'}</p>}
         <section className="sources">
-          <h3><BookOpen size={16} />来源与原文</h3>
+          <h3><BookOpen size={16} />{group ? '下级节点来源' : '来源与原文'}</h3>
           {sources.length ? sources.map(source => {
             let target: PresentationTarget | undefined
             if (source.kind === 'docx') target = { deckId: source.document_id, kind: source.kind, locator: source.locator }

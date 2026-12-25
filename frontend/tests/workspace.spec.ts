@@ -14,6 +14,38 @@ async function download(page: Page, format: string) {
   return readFile(await artifact.path())
 }
 
+test('group headings show descendant sources and can become content nodes', async ({ page }) => {
+  const leaf = (id: string, title: string) => ({ id, title, body: '', latex: '', children: [], sources: ['ref'] })
+  const root = { ...leaf('root', '实验'), children: [{
+    ...leaf('stage', '准备阶段'), kind: 'group', sources: [],
+    children: [leaf('a', '检查'), leaf('b', '校准')],
+  }] }
+  const record = { id: 'test', title: '实验', revision: 1, warnings: [], content: { root, positions: {}, collapsed: [] } }
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/auth/session') return route.fulfill({ json: { enabled: false } })
+    if (path === '/api/maps/test/sources') return route.fulfill({ json: [
+      { id: 'ref', filename: '实验.pdf', locator: '第 1 页', kind: 'pdf', page: 1, document_id: 'd' },
+    ] })
+    if (path === '/api/maps/test') return route.fulfill({ json: record })
+    if (path === '/api/maps' || path === '/api/jobs') return route.fulfill({ json: [] })
+    return route.fulfill({ json: { ok: true, language: 'zh', mode: 'independent', detail: 'standard' } })
+  })
+  await page.goto('/workspace?map=test')
+  const heading = page.locator('.topic-group[aria-label="准备阶段"]')
+  await heading.click()
+  const inspector = page.getByRole('dialog', { name: '节点详情' })
+  await expect(inspector.locator('.group-children span')).toHaveText(['检查', '校准'])
+  await expect(inspector.locator('.source-title')).toHaveCount(1)
+  await expect(inspector.getByLabel('说明')).toHaveCount(0)
+  await heading.getByRole('button', { name: '折叠分支' }).click()
+  await expect(page.locator('.topic[aria-label="检查"]')).toHaveCount(0)
+  await inspector.getByRole('button', { name: '转换为知识节点' }).click()
+  await expect(inspector.getByLabel('说明')).toBeVisible()
+  await inspector.getByRole('button', { name: '转换为结构节点' }).click()
+  await expect(heading).toBeVisible()
+})
+
 test('example map search, collapse, zoom, layout and responsive workbench', async ({ page }, info) => {
   await page.goto('/')
   await page.getByRole('button', { name: '编辑画布' }).click()

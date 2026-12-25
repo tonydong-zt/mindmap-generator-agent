@@ -5,6 +5,7 @@ export type Preferences = {
 }
 
 export type KnowledgeNode = {
+  kind?: 'content' | 'group'
   id: string
   title: string
   body: string
@@ -72,11 +73,14 @@ export function replace(root: KnowledgeNode, id: string, next: KnowledgeNode | n
 }
 
 export function withRoot(content: Content, root: KnowledgeNode): Content {
-  const ids = new Set(flatten(root).map(node => node.id))
+  const nodes = flatten(root)
+  const ids = new Set(nodes.map(node => node.id))
+  const empty = nodes.filter(node => node.kind === 'group' && !node.children.length)
+  for (const node of empty) root = replace(root, node.id, { ...node, kind: 'content' })!
   return {
     root,
     positions: Object.fromEntries(Object.entries(content.positions).filter(([id]) => ids.has(id))),
-    collapsed: content.collapsed.filter(id => ids.has(id)),
+    collapsed: content.collapsed.filter(id => ids.has(id) && !empty.some(node => node.id === id)),
   }
 }
 

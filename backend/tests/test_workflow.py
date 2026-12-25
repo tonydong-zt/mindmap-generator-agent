@@ -76,13 +76,57 @@ def test_classification_and_formula_identity():
         ExtractedPoint(title="A", path=["Methods"], body="Rule", latex="x-y", sources=["d-3"]),
         ExtractedPoint(title="B", path=["Methods"], sources=["other-1"]),
     ])
-    assert [p.title for p in points.values()] == ["Methods", "A", "A", "B", "Methods", "B"]
+    assert [p.title for p in points.values()] == ["Methods", "A", "A", "Methods", "B", "B"]
     assert points["p2"].sources == ["d-2", "d-1"]
     assert points["p3"].latex == "x-y"
-    assert points["p4"].sources == ["d-1"]
-    assert points["p6"].sources == ["other-1"]
+    assert points["p4"].sources == ["other-1"]
+    assert points["p6"].sources == ["d-1"]
     with pytest.raises(ModelOutputError):
         knowledge.materialize(GeneratedNode(title="Invalid", point_ids=["p99"]), points, {})
+
+
+def test_group_coverage_requires_matching_members_and_preserves_claims():
+    points = knowledge.integrate([
+        ExtractedPoint(title="Stages", members=["Start", "End"], sources=["d-1"]),
+        ExtractedPoint(title="Start", path=["Stages"], body="Check the equipment.", sources=["d-2"]),
+    ])
+    model = GeneratedNode(kind="group", title="Stages", children=[
+        GeneratedNode(title="Start", point_ids=["p2"]), GeneratedNode(title="End", point_ids=["p3"]),
+    ])
+    mapping = {}
+    root = knowledge.materialize(model, points, mapping)
+    assert not root.sources and not mapping[root.id]
+    assert not knowledge.coverage(root, points, mapping)
+    summary = model.model_copy(update={"kind": "content", "point_ids": ["p1"], "body": "Start and End"})
+    assert knowledge.materialize(summary, points, {}).kind == "group"
+    root.children.pop()
+    assert knowledge.coverage(root, points, mapping) == [
+        {"point_id": "p1", "problem": "missing"}, {"point_id": "p3", "problem": "missing"},
+        {"node_id": root.children[0].id, "problem": "check_parent", "point_id": "p2"},
+    ]
+    with pytest.raises(ModelOutputError):
+        knowledge.materialize(model.model_copy(update={"children": model.children[:1]}), points, {}, is_root=False)
+    for extra in ({"body": "Claim"}, {"latex": "x"}, {"point_ids": ["p1"]}):
+        with pytest.raises(ValueError):
+            GeneratedNode(kind="group", title="Stages", **extra)
+    with pytest.raises(ValueError):
+        GeneratedNode(title="Start")
+    points["p1"].body = "The order matters."
+    assert knowledge.materialize(summary, points, {}).kind == "content"
+    root = knowledge.materialize(model, points, mapping)
+    assert {"point_id": "p1", "problem": "missing"} in knowledge.coverage(root, points, mapping)
+
+
+def test_group_member_resolves_unique_heading_without_duplicate():
+    points = knowledge.integrate([
+        ExtractedPoint(title="Overview", members=["Setup", "Results"], sources=["d-1"]),
+        ExtractedPoint(title="Setup", path=["Procedure"], body="Prepare tools.", sources=["d-2"]),
+        ExtractedPoint(title="Setup", path=["Other"], body="Other tools.", sources=["e-1"]),
+    ])
+    matches = [point for point in points.values() if point.title == "Setup"]
+    assert len(matches) == 2
+    assert matches[0].sources == ["d-2", "d-1"]
+    assert matches[1].sources == ["e-1"]
 
 
 def test_missing_member_repaired_without_changing_saved_contract(tmp_path, fixtures):
@@ -93,15 +137,15 @@ def test_missing_member_repaired_without_changing_saved_contract(tmp_path, fixtu
                 value = {"points": [{"title": "Methods", "members": ["A", "B"],
                                      "sources": [data["evidence"][0]["id"]]}]}
             elif stage == "build":
-                value = {"root": {"title": "Methods", "point_ids": ["p1"],
+                value = {"root": {"kind": "group", "title": "Methods",
                                   "children": [{"title": "A", "point_ids": ["p2"]}]}}
             elif stage == "review":
                 value = {"issues": []}
             else:
                 branch = data["branches"][0]
-                assert [point["id"] for point in branch["points"]] == ["p1", "p2", "p3"]
+                assert {point["id"] for point in branch["points"]} == {"p1", "p2", "p3"}
                 value = {"patches": [{"branch": 1, "replacement": {
-                    "title": "Methods", "point_ids": ["p1"],
+                    "kind": "group", "title": "Methods",
                     "children": [{"title": "A", "point_ids": ["p2"]}, {"title": "B", "point_ids": ["p3"]}],
                 }}]}
             return contract.model_validate(value)
@@ -113,7 +157,8 @@ def test_missing_member_repaired_without_changing_saved_contract(tmp_path, fixtu
         record = client.get("/api/maps/" + job["map_ids"][0]).json()
         root = record["content"]["root"]
         assert [child["title"] for child in root["children"]] == ["A", "B"]
-        assert all(child["sources"] == root["sources"] for child in root["children"])
+        assert root["kind"] == "group" and not root["sources"]
+        assert all(child["sources"] for child in root["children"])
         assert "point_ids" not in str(root)
         assert not record["warnings"]
         assert app.state.workspaces.get().model.stages == ["extract", "build", "review", "repair", "review"]
@@ -244,7 +289,7 @@ def test_draft_respects_limits_and_preserves_point_order(detail, expected):
     validate_tree(root, {"source"}, detail)
     assert included == expected
     assert [node.title for node, _ in walk(root) if not node.children] == [str(i) for i in range(expected)]
-    assert all(node.sources == ["source"] for node, _ in walk(root))
+    assert all(node.sources == ([] if node.kind == "group" else ["source"]) for node, _ in walk(root))
 
 
 @pytest.mark.parametrize(("reply", "reason"), [("", "空内容"), ("{", "语法错误"), ('{"root":{}}', "字段校验失败")])
@@ -275,7 +320,8 @@ def test_build_failure_saves_grounded_pptx_draft(tmp_path, fixtures, monkeypatch
         record = client.get(path).json()
         root = record["content"]["root"]
         assert root["children"][0]["title"] == "Infiltration"
-        assert root["sources"] == root["children"][0]["sources"] == [calls[0]["evidence"][0]["id"]]
+        assert root["kind"] == "group" and not root["sources"]
+        assert root["children"][0]["sources"] == [calls[0]["evidence"][0]["id"]]
         assert client.get(path + "/sources").json()
         assert "建树未完成" in record["warnings"][0]
         assert reason in record["warnings"][0]

@@ -47,7 +47,8 @@ async function draw(content: Content) {
     const x = point.x - w / 2
     const y = point.y - h / 2
     const color = branch === -1 ? mapPalette.export.root : colors[branch]
-    const fill = branch === -1 ? color : tones[branch]
+    const group = node.kind === 'group' && branch !== -1
+    const fill = branch === -1 ? color : group ? '#f8faf9' : tones[branch]
     let equation = ''
     if (node.latex) {
       try {
@@ -70,7 +71,7 @@ async function draw(content: Content) {
       title.slice(0, cutoff).join(''), title.slice(cutoff, cutoff * 2).join('') + (title.length > cutoff * 2 ? '…' : ''),
     ]
     const label = lines.map((line, index) => `<tspan x="${point.x}" y="${point.y + 5 + (index - (lines.length - 1) / 2) * 15}">${escape(line)}</tspan>`).join('')
-    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="11" fill="${fill}" stroke="${color}" stroke-opacity=".55"/><text fill="${branch === -1 ? mapPalette.rootText : mapPalette.export.ink}" font-size="${branch === -1 ? 17 : 13}" font-weight="600" text-anchor="middle">${label}</text>${equation}`
+    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${group ? 6 : 11}" fill="${fill}" stroke="${color}" stroke-opacity="${group ? 1 : .55}"/><text fill="${branch === -1 ? mapPalette.rootText : mapPalette.export.ink}" font-size="${branch === -1 ? 17 : 13}" font-weight="${group ? 800 : 600}" text-anchor="middle">${label}</text>${equation}`
   }))
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${width}" height="${height}" viewBox="${minX} ${minY} ${width} ${height}" font-family="system-ui, sans-serif"><rect x="${minX}" y="${minY}" width="${width}" height="${height}" fill="${mapPalette.export.paper}"/>${edges}${nodes.join('')}</svg>`
   return { svg: new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), width, height }

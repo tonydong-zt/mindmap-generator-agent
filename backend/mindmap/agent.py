@@ -52,7 +52,7 @@ def comparable(value: str) -> str:
 def convert(model: ModelNode, existing: Node | None = None) -> Node:
     previous = {comparable(child.title): child for child in existing.children} if existing else {}
     children = [convert(child, previous.pop(comparable(child.title), None)) for child in model.children]
-    return Node(id=existing.id if existing else uid()[:16], title=model.title, body=model.body,
+    return Node(id=existing.id if existing else uid()[:16], kind=model.kind, title=model.title, body=model.body,
                 latex=model.latex, sources=list(dict.fromkeys(model.sources)), children=children)
 
 
@@ -78,8 +78,7 @@ def draft_from_points(state: State) -> tuple[Node, int]:
     depth, limit = DETAIL_LIMITS[options.detail]
     english = options.language == "en"
     title = "、".join(name.rsplit(".", 1)[0] for name, _ in state["groups"])[:120]
-    root = Node(id=uid()[:16], title=title or ("Course notes" if english else "课件笔记"),
-                sources=points[0].sources)
+    root = Node(id=uid()[:16], kind="group", title=title or ("Course notes" if english else "课件笔记"))
     if any(getattr(point, "path", []) for point in points):
         parents = {}
         included = 0
@@ -106,7 +105,7 @@ def draft_from_points(state: State) -> tuple[Node, int]:
             if remaining < 2:
                 break
             label = "Section" if english else "分组"
-            parent = Node(id=uid()[:16], title=f"{label} {len(root.children) + 1}", sources=points[included].sources)
+            parent = Node(id=uid()[:16], kind="group", title=f"{label} {len(root.children) + 1}")
             root.children.append(parent)
             remaining -= 1
         batch = points[included:included + min(remaining, 36)]
@@ -121,10 +120,13 @@ def node_payload(node: Node) -> dict:
     return node.model_dump(exclude_defaults=True)
 
 
-def walk_payload(node: dict):
-    yield node
-    for child in node.get("children", []):
-        yield from walk_payload(child)
+def mapped_payload(node: Node, mapping: dict[str, list[str]]) -> dict:
+    data = node.model_dump(exclude_defaults=True, exclude={"children"})
+    if mapping[node.id]:
+        data["point_ids"] = mapping[node.id]
+    if node.children:
+        data["children"] = [mapped_payload(child, mapping) for child in node.children]
+    return data
 
 
 def check_sources(ids: set[str], allowed) -> None:
@@ -292,11 +294,10 @@ class Agent:
             evidence = evidence_for(sources, requested)
             supplied = {item["id"] for item in evidence}
             truncated = [item["id"] for item in evidence if len(item["text"]) < len(sources[item["id"]].text)]
-            findings = knowledge.coverage(root, state["indexed"], state["mapping"])
+            groups = knowledge.classifications(root, state["indexed"], state["mapping"])
+            findings = knowledge.coverage(root, state["indexed"], state["mapping"], groups)
             missing = [item["point_id"] for item in findings if item["problem"] == "missing"]
-            draft = node_payload(root)
-            for node in walk_payload(draft):
-                node["point_ids"] = state["mapping"][node["id"]]
+            draft = mapped_payload(root, state["mapping"])
             node_ids = {node.id for node, _ in walk(root)}
 
             def accept(result: Review) -> list[CheckIssue]:
@@ -313,6 +314,7 @@ class Agent:
                     state, "review", prompts.REVIEW,
                     {"language": state["options"].language, "detail": state["options"].detail,
                      "draft": draft, "evidence": evidence, "coverage": findings,
+                     "covered_classifications": groups,
                      "points": knowledge.payload(state["indexed"]),
                      "unavailable_sources": sorted((used | set(omitted)) - supplied),
                      "truncated_sources": truncated},
@@ -340,6 +342,7 @@ class Agent:
             targets = {issue.node_id for issue in actionable}
             mapping = state["mapping"].copy()
             indexed = state["indexed"]
+            groups = knowledge.classifications(root, indexed, mapping)
             total = sum(1 for _ in walk(root))
             depth, count = DETAIL_LIMITS[state["options"].detail]
             branches = []
@@ -351,7 +354,7 @@ class Agent:
                 descendants = {child.id for child, _ in walk(node)}
                 covered |= descendants
                 issues = [issue for issue in actionable if issue.node_id in descendants]
-                ids = list(dict.fromkeys(key for child, _ in walk(node) for key in mapping[child.id]))
+                ids = [key for child, _ in walk(node) for key in mapping[child.id] + groups.get(child.id, [])]
                 ids.extend(key for issue in issues for key in issue.point_ids)
                 ids = list(dict.fromkeys(ids))
                 wanted = references(node) | {source for issue in issues for source in issue.sources}
@@ -363,9 +366,7 @@ class Agent:
                 branch_titles = {child.id: child.title for child, _ in walk(node)}
                 problems = [{**issue.model_dump(exclude={"node_id"}), "topic": branch_titles[issue.node_id]}
                             for issue in issues]
-                tree = node_payload(node)
-                for item in walk_payload(tree):
-                    item["point_ids"] = mapping[item["id"]]
+                tree = mapped_payload(node, mapping)
                 branches.append({"number": number, "tree": tree, "issues": problems,
                                  "points": knowledge.payload(indexed, ids),
                                  "max_depth": depth - level + 1, "max_nodes": count - total + len(descendants),
@@ -388,7 +389,8 @@ class Agent:
                                                    feedback="The root branch requires a non-null replacement.")
                         patches[existing.id] = None
                     else:
-                        updated = knowledge.materialize(patch.replacement, branch_points, mapping, existing)
+                        updated = knowledge.materialize(patch.replacement, branch_points, mapping, existing,
+                                                        is_root=existing.id == root.id)
                         check_sources(references(updated), allowed)
                         patches[existing.id] = updated
                 updated_root = replace(root, patches)
@@ -396,6 +398,8 @@ class Agent:
                 validate_tree(updated_root, set(sources), state["options"].detail)
                 previous = {key for node, _ in walk(root) for key in state["mapping"][node.id]}
                 current = {key for node, _ in walk(updated_root) for key in mapping[node.id]}
+                current.update(key for ids in knowledge.classifications(updated_root, indexed, mapping).values()
+                               for key in ids)
                 removable = {key for issue in actionable if issue.kind in {"duplicate", "unsupported"}
                              for key in issue.point_ids}
                 if previous - current - removable:
